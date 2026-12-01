@@ -181,33 +181,44 @@ class OllamaClient:
         if image_path is not None:
             user_message["images"] = [self.encoded_image(image_path)]
         messages.append(user_message)
+        response = None
         try:
             response = requests.post(
                 f"{self.url}/api/chat",
                 json={
                     "model": model,
-                    "stream": False,
+                    # Stream reasoning so active token generation does not
+                    # exhaust a timeout intended for an unresponsive server.
+                    "stream": think,
                     "think": think,
                     **({"format": response_format} if response_format is not None else {}),
                     "messages": messages,
                     "options": options,
                 },
                 timeout=self.timeout,
+                **({"stream": True} if think else {}),
             )
             self._raise_for_status(response)
-        except requests.Timeout as error:
+            payload = self._stream_chat_response(response) if think else _response_json(
+                response, "while generating a response"
+            )
+        except (requests.Timeout, requests.ConnectionError) as error:
+            if isinstance(error, requests.ConnectionError) and (not think or response is None):
+                raise OllamaUnavailableError(f"Ollama is unavailable: {error}") from error
             # A slow image is recoverable if the server still answers health requests.
+            # Requests can wrap a streaming read timeout in ConnectionError.
             try:
                 health = requests.get(f"{self.url}/api/tags", timeout=min(self.timeout, 5))
                 self._raise_for_status(health)
             except (requests.RequestException, RuntimeError) as health_error:
                 raise OllamaUnavailableError(f"Ollama is unavailable: {health_error}") from health_error
-            raise RuntimeError("This image timed out; Ollama is still available") from error
-        except requests.ConnectionError as error:
-            raise OllamaUnavailableError(f"Ollama is unavailable: {error}") from error
+            detail = "This image timed out" if isinstance(error, requests.Timeout) else "Ollama response stream was interrupted"
+            raise RuntimeError(f"{detail}; Ollama is still available") from error
         except requests.RequestException as error:
             raise RuntimeError(f"Ollama request failed: {error}") from error
-        payload = _response_json(response, "while generating a response")
+        finally:
+            if think and response is not None:
+                response.close()
         message = payload.get("message", {})
         if not isinstance(message, dict) or not isinstance(message.get("content", ""), str):
             raise RuntimeError("Ollama returned invalid message content")
@@ -218,3 +229,42 @@ class OllamaClient:
                 f"(done_reason={payload.get('done_reason', 'unknown')})"
             )
         return text, payload
+
+    @staticmethod
+    def _stream_chat_response(response) -> dict:
+        """Reassemble a complete chat response, keeping reasoning separate."""
+        from check_caption_quality import repetition_issue, character_repetition_issue, numeric_sequence_issue
+
+        content, thinking = [], []
+        payload = {}
+        for line in response.iter_lines():
+            if not line:
+                continue
+            try:
+                update = _response_object(json.loads(line), "while streaming a response")
+            except (TypeError, ValueError) as error:
+                raise RuntimeError("Ollama returned invalid JSON while streaming a response") from error
+            message = update.get("message", {})
+            if not isinstance(message, dict):
+                raise RuntimeError("Ollama returned invalid streamed message content")
+            for name, parts in (("content", content), ("thinking", thinking)):
+                text = message.get(name, "")
+                if not isinstance(text, str):
+                    raise RuntimeError("Ollama returned invalid streamed message content")
+                parts.append(text)
+            if ((len(thinking) % 128 == 0 or update.get("done") is True)
+                    and not any(part.strip() for part in content)):
+                # Reasoning can endlessly transcribe quoted characters. Unlike
+                # visible captions, its quotes must not exempt it from checks.
+                tail = "".join(thinking)[-4096:]
+                unquoted = tail.replace('"', '').replace('“', '').replace('”', '')
+                if character_repetition_issue(tail) or numeric_sequence_issue(tail) or repetition_issue(unquoted):
+                    # The captioner's existing bounded recovery recognizes
+                    # this error and resamples, rather than doubling a loop.
+                    raise RuntimeError("token repeat limit reached in model reasoning; incomplete response discarded")
+            payload.update(update)
+            if update.get("done") is True:
+                payload["message"] = {**message, "role": message.get("role", "assistant"),
+                                      "content": "".join(content), "thinking": "".join(thinking)}
+                return payload
+        raise RuntimeError("Ollama response stream ended before completion; no caption was saved")

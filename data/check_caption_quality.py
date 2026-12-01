@@ -6,6 +6,7 @@ from dataset_files import IMAGE_EXTENSIONS, COMPANION_EXTENSIONS, group_dataset_
 
 import argparse
 import re
+import unicodedata
 import shutil
 from collections import Counter
 from pathlib import Path
@@ -29,6 +30,23 @@ RESPONSE_PREFIX_RE = re.compile(
     r"(?:(?:short|long|detailed)\s+)?caption(?:s)?\s*:",
     re.IGNORECASE,
 )
+
+
+def character_repetition_issue(text: str) -> str | None:
+    """Detect loops invisible to word splitting, without flagging separators."""
+    for match in re.finditer(r"([^\s]{1,8})\1{15,}", text):
+        if (len(match[0]) >= 64 and (len(match[0]) >= 128 or len(match[0]) >= len(text) / 4)
+                and any(char.isalnum() or unicodedata.category(char) in {"Mn", "Mc", "Me", "So"}
+                        for char in match[1])):
+            return "repeated Unicode text or marks"
+    return None
+
+
+def numeric_sequence_issue(text: str) -> str | None:
+    """Recognize runaway counting without mistaking short coordinate lists."""
+    if re.search(r"(?:\b\d+(?:\.\d+)?\s*,\s*){64}", text):
+        return "runaway number sequence"
+    return None
 
 
 def repetition_issue(caption: str) -> str | None:
