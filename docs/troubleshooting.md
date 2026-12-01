@@ -56,6 +56,20 @@ tags, leave **Add missing tags to existing tag files** off.
 
 ### Images are skipped without captions
 
+Torii failures and recovered loops save full local diagnostics in
+`data/caches/torii_diagnostics/`. Each record includes the prompt, generation
+settings, raw responses from every attempt, finish reason, token counts, and
+server timings when returned by Ollama. Transport failures include the error
+and elapsed time. These files stay outside Git and contain no encoded images.
+Numbered-heading and prose loops receive one repetition-penalty retry. Empty
+thinking wrappers are removed before checking the remaining report; genuinely
+truncated reports remain incomplete and are not published.
+
+The captioner's **Enable refiner thinking** checkbox is saved between sessions
+and overrides the default in `config.txt`. Turn it off in the GUI to avoid the
+additional reasoning budget. Restart an already-open GUI after changing its
+saved settings externally.
+
 Check the log for missing CSV metadata or unusable prompts. Make sure each
 image has source tags: use a matching `.txt` file, a successful Danbooru lookup,
 or enable AnimeTimm tagging. Run the full pipeline again so it can prepare the

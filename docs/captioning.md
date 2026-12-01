@@ -37,6 +37,12 @@ The **Caption images** tab has three boxes, from top to bottom:
 6. Watch the current stage and open completed files or files needing review
    from the GUI. The **Activity** log is always visible. Use **Light / dark** to switch themes.
 
+Starting captioning refreshes **Check setup** before launching the pipeline.
+This also applies to queued batches. Captioning starts automatically after a
+successful check; setup problems appear in the panel and prevent the run.
+Queued and retried batches use the current GUI caption options when each batch
+starts. Changes apply to the next batch; a running batch keeps its starting settings.
+
 Rename images with the same base filename before starting. Conversion and
 tagging skip conflicting images to protect existing files.
 
@@ -114,7 +120,7 @@ the regular tags with lighting details such as `backlighting`, `rim light`,
 and `warm lighting`, plus a tonal key when detected. This option is independent
 of **Add missing tags to existing tag files** and also processes images that
 already have source tags. It defaults to off and is saved with the other GUI
-options and queued batch settings.
+options.
 
 The [Booru Lighting Tagger](https://huggingface.co/MarioTheKnight/booru-lighting-tagger)
 runs locally with its v2.0.0 three-seed ensemble and default per-label thresholds.

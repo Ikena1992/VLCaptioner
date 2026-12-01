@@ -23,7 +23,7 @@ from tkinter import messagebox, scrolledtext
 import ttkbootstrap as ttk
 
 from pipeline import ROOT, STAGES, stage_command, stage_description, stage_skip_reason
-from runtime_config import CONFIG_FILE, read_settings, refiner_defaults, merge_batch_options
+from runtime_config import CONFIG_FILE, read_settings, refiner_defaults
 from image_failures import ENV_KEY, reset_failures, failures
 from booru_setup import check_booru_access
 import caption_queue
@@ -112,6 +112,7 @@ class PipelineGUI:
         self.cancel_requested = threading.Event()
         self.closing = False
         self.checking = False
+        self.pending_start = None
         self.ready = False
         self.setup_ready = False
         self.before_counts = (0, 0)
@@ -258,7 +259,7 @@ class PipelineGUI:
         )
         controls = ttk.Frame(frame)
         controls.pack(fill="x", pady=(16, 8))
-        self.start_button = ttk.Button(controls, text="Start captioning", bootstyle="success", command=self.start, state="disabled")
+        self.start_button = ttk.Button(controls, text="Start captioning", bootstyle="success", command=self.request_start, state="disabled")
         self.start_button.pack(side="left")
         self.stop_button = ttk.Button(controls, text="Stop", bootstyle="danger-outline", command=self.stop, state="disabled")
         self.stop_button.pack(side="left", padx=8)
@@ -355,7 +356,7 @@ class PipelineGUI:
                 job = next((job for job in jobs if job["status"] == "Waiting"
                             and (caption_queue.QUEUE_DIR / job["id"]).exists()), None)
                 if job:
-                    self.start(job)
+                    self.request_start(job)
         except (OSError, caption_queue.sqlite3.Error) as error:
             self.progress.set(f"Queue unavailable: {error}")
         self.root.after(1000, self.poll_queue)
@@ -508,8 +509,17 @@ class PipelineGUI:
         except Exception as error:
             messagebox.showerror("VLCaptioner", f"Could not open the layout viewer: {error}")
 
+    def request_start(self, batch=None):
+        """Refresh the setup panel before accepting a manual or queued run."""
+        if self.closing or self.running or self.pending_start is not None:
+            return
+        self.pending_start = (batch,)
+        self.progress.set("Checking setup before captioning…")
+        self.status.configure(text="Checking setup", bootstyle="info")
+        self.refresh_setup()
+
     def refresh_setup(self):
-        if self.checking or self.running:
+        if self.closing or self.checking or self.running:
             return
         self.checking = True
         self.ready = False
@@ -644,9 +654,9 @@ class PipelineGUI:
             self.worker_handle = None
             return
         self.run_images.mkdir(parents=True, exist_ok=True)
-        selected = self.selected_options()
-        saved = json.loads(batch["options"]) if batch and batch["options"] else selected
-        self.run_options = merge_batch_options(saved, selected)
+        # Snapshot current controls for manual runs and queued/retried batches.
+        # Stored batch options describe previous attempts, not future settings.
+        self.run_options = self.selected_options()
         self.failure_file = reset_failures()
         self.ready = False
         self.running = True
@@ -787,15 +797,25 @@ class PipelineGUI:
                         continue
                     if event[0] == "setup":
                         _, self.setup_ready, message = event
+                        pending_start = self.pending_start
+                        self.pending_start = None
                         self.checking = False
                         self.ready = False
                         self.ready = self.setup_ready and image_count(ROOT / "images") > 0
                         self.setup_message.set(message)
                         self.check_button.configure(state="normal")
                         self.start_button.configure(state="normal" if self.ready else "disabled")
-                        if not self.last_outcome:
+                        if not self.last_outcome or pending_start is not None:
                             self.status.configure(text="Ready" if self.ready else "Ready for downloads" if self.setup_ready else "Setup needed",
                                                   bootstyle="success" if self.setup_ready else "warning")
+                        if pending_start is not None and not self.closing:
+                            batch = pending_start[0]
+                            if batch is not None and self.queue_paused:
+                                self.progress.set("Queue paused. Captioning has not started.")
+                            elif self.setup_ready and (batch is not None or self.ready):
+                                self.start(batch)
+                            else:
+                                self.progress.set("Captioning has not started. Check setup above, resolve any issues, then try again.")
                         continue
                     if event[0] == "stage":
                         _, index, total, label = event
@@ -899,6 +919,7 @@ class PipelineGUI:
         if self.closing:
             return
         self.closing = True
+        self.pending_start = None
         self.save_settings()
         self.queue_paused = True
         for app in (self.downloader_app, self.copy_move_app, self.dataset_manager_app):

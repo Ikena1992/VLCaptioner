@@ -3,7 +3,6 @@ from runtime_config import pipeline_images
 from source_tag_file import read_source_tags
 from pathlib import Path
 from contextlib import closing
-import html
 import sqlite3
 import re
 from collections import Counter
@@ -11,6 +10,7 @@ from tqdm import tqdm  # pip install tqdm
 from caption_terminology import build_terminology_section
 from cache_seed import ensure_runtime_cache
 from caption_characters import clean_explanation, display_character_name, normalize_character_key, select_character_tags
+from torii_output import sanitize_torii_output
 
 # -------------------------------------------------
 # Configuration
@@ -24,29 +24,6 @@ WIKI_CACHE_DB = SCRIPT_DIR / "caches/cache_wiki.sqlite3"
 # Set this to True while testing prompt changes.
 OVERWRITE_EXISTING_REQUESTS = False
 
-
-def sanitize_torii_output(text: str) -> str:
-    """Remove model-control/reasoning wrappers before embedding a Torii report."""
-    text = html.unescape(text).replace("\\<", "<").replace("\\>", ">")
-    text = text.replace("{", "").replace("}", "")
-    # Reports can contain plain, inline, nested, or unfinished reasoning blocks.
-    # Remove their contents as well as their markers; retain only report prose.
-    parts = []
-    depth = 0
-    previous = 0
-    for marker in re.finditer(r"</?think\s*>", text, flags=re.IGNORECASE):
-        if depth == 0:
-            parts.append(text[previous:marker.start()])
-        if marker.group().startswith("</"):
-            depth = max(0, depth - 1)
-        else:
-            depth += 1
-        previous = marker.end()
-    if depth == 0:
-        parts.append(text[previous:])
-    text = "".join(parts)
-    text = re.sub(r"(?m)^[ \t]*\\?#+[ \t]*\r?$", "", text)
-    return text.strip()
 
 SIMPLE_BACKGROUND_TAGS = {
     "simple background",

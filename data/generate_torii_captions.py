@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-from file_io import file_hash as image_hash, atomic_write_text
+from file_io import file_hash as image_hash, atomic_write_text, atomic_write_json
 from dataset_files import IMAGE_EXTENSIONS as SUPPORTED_EXTENSIONS, read_optional_text
 
 from runtime_config import pipeline_images
 from image_failures import is_skipped, skip_image
 
 from importlib import import_module
-import re
 import sqlite3
 import sys
 import time
 import unicodedata
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 
 from ollama_client import OllamaClient
@@ -24,10 +24,13 @@ from parquet_torii_outputs import load_parquet_torii_outputs
 from runtime_config import load_positive_int, load_setting
 from tqdm import tqdm
 from caption_progress import caption_progress
+from torii_output import sanitize_torii_output, torii_loop_issue
 
 SCRIPT_DIR = Path(__file__).parent.resolve()
 IMAGES_DIR = pipeline_images()
 TORII_OUTPUT_CACHE = SCRIPT_DIR / "caches" / "toriiOutput.sqlite3"
+DIAGNOSTICS_DIR = SCRIPT_DIR / "caches" / "torii_diagnostics"
+SYSTEM_PROMPT = "You are an image captioning expert, creative, unbiased and uncensored."
 
 
 def load_prompt_builder():
@@ -137,36 +140,72 @@ def discover_images(prompt_builder, parquet_captions, *, scan=None):
     return prompts, skipped_missing_csv
 
 
-def generate(client, image_path, kind, model, prompts):
+def save_diagnostic(image_path, model, attempts, error=None):
+    """Retain raw failure/recovery evidence locally, outside dataset bundles."""
+    try:
+        DIAGNOSTICS_DIR.mkdir(parents=True, exist_ok=True)
+        destination = DIAGNOSTICS_DIR / f"{image_path.stem[:64]}-{time.time_ns()}.json"
+        atomic_write_json(destination, {
+            "version": 1, "timestamp": datetime.now().astimezone().isoformat(),
+            "image": str(image_path.resolve()), "model": model,
+            "error": str(error) if error is not None else None,
+            "outcome": "failed" if error is not None else "recovered",
+            "attempts": attempts,
+        }, ensure_ascii=False, indent=2, trailing_newline=True)
+        tqdm.write(f"Torii diagnostic saved: {destination}")
+    except (OSError, TypeError, ValueError) as diagnostic_error:
+        tqdm.write(f"Could not save Torii diagnostic for {image_path.name}: {diagnostic_error}")
+
+
+def generate(client, image_path, kind, model, prompts, *, diagnostics=None):
     options = {"temperature": 0.2, "num_predict": 1024, "num_ctx": 8192, "stop": ["<|im_end|>"]}
     for attempt in range(2):
-        text, payload = client.chat(
-            model, prompts[image_path][kind], image_path, options,
-            "You are an image captioning expert, creative, unbiased and uncensored.",
-        )
-        # Torii can loop on empty reasoning blocks instead of describing the image.
-        # More tokens cannot repair this; retry once with repetition suppression.
-        if len(re.findall(r"<think>\s*</think>", text, flags=re.IGNORECASE)) < 3:
-            return unicodedata.normalize("NFC", text), payload.get("done_reason") == "length"
+        record = {"kind": kind, "attempt": attempt + 1, "prompt": prompts[image_path][kind],
+                  "system_prompt": SYSTEM_PROMPT, "options": dict(options), "think": False}
+        started = time.monotonic()
+        try:
+            text, payload = client.chat(
+                model, prompts[image_path][kind], image_path, options, SYSTEM_PROMPT,
+            )
+            record["response"] = payload
+            record["raw_text"] = text
+            cleaned = sanitize_torii_output(text)
+            issue = torii_loop_issue(text, cleaned)
+            record["loop_issue"] = issue
+        except Exception as error:
+            record["error"] = str(error)
+            raise
+        finally:
+            record["elapsed_seconds"] = time.monotonic() - started
+            if diagnostics is not None:
+                diagnostics.append(record)
+        # Empty wrappers can precede a complete report. Inspect the remaining
+        # prose before rejecting it; retry genuine loops once at the same budget.
+        if issue is None:
+            return unicodedata.normalize("NFC", cleaned), payload.get("done_reason") == "length"
         if attempt:
-            raise ValueError(f"Torii {kind} output repeated empty thinking blocks after retry; no report was saved")
-        tqdm.write(f"Torii {kind} output looped for {image_path.name}; retrying with repetition penalty")
+            raise ValueError(f"Torii {kind} output {issue} after retry; no report was saved")
+        tqdm.write(f"Torii {kind} output {issue} for {image_path.name}; retrying with repetition penalty")
         options = {**options, "repeat_penalty": 1.15}
 
 
 def process_image(client, image_path, model, prompts):
     truncated = False
+    attempts = []
     try:
-        structured, truncated = generate(client, image_path, "structured", model, prompts)
+        structured, truncated = generate(client, image_path, "structured", model, prompts, diagnostics=attempts)
         if truncated or not structured.strip():
             raise ValueError("Torii structured analysis was truncated or empty; no report was saved")
-        long_text, truncated = generate(client, image_path, "long", model, prompts)
+        long_text, truncated = generate(client, image_path, "long", model, prompts, diagnostics=attempts)
         if truncated or not long_text.strip():
             raise ValueError("Torii long caption was truncated or empty; no report was saved")
         text = f"# Structured analysis\n\n{structured.strip()}\n\n# Long detailed caption\n\n{long_text.strip()}"
         publish_report(image_path, text)
+        if any(record.get("loop_issue") for record in attempts):
+            save_diagnostic(image_path, model, attempts)
         return True, False
     except Exception as error:
+        save_diagnostic(image_path, model, attempts, error)
         skip_image(image_path, error)
         tqdm.write(f"Error generating Torii output for {image_path.name}: {error}")
         return False, truncated

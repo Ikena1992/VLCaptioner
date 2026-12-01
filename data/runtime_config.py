@@ -60,16 +60,3 @@ def refiner_defaults():
                 "refiner_json": load_bool("REFINER_JSON")[0]}
     except (OSError, ValueError):
         return {"refiner_thinking": False, "refiner_json": False}
-
-
-def merge_batch_options(saved, selected):
-    """Upgrade older batches with current defaults for newly introduced options."""
-    if not isinstance(saved, dict):
-        raise ValueError("Invalid saved caption options for this batch.")
-    merged = dict(saved)
-    for key in ("refiner_thinking", "refiner_json", "lighting_tags"):
-        if key in selected:
-            merged.setdefault(key, selected[key])
-    if any(not isinstance(merged.get(key), bool) for key in selected):
-        raise ValueError("Invalid saved caption options for this batch.")
-    return {key: merged[key] for key in selected}
