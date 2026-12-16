@@ -98,7 +98,7 @@ Launch the GUI from the project folder:
 | `.\GUI.cmd` | `bash GUI.sh` |
 
 1. Review **1. Check setup** for API and Ollama readiness.
-2. Use **2. Download images (optional)** → **Open image downloader**, or add
+2. Use **2. Download images (optional)** → [**Open image downloader**](#image-downloader), or add
    images directly to `images/`. Subfolders are not processed by the captioner.
 3. For a simple first test, add `sample.webp` and a matching `sample.txt`
    containing tags such as `1girl, blue_hair, outdoors`.
@@ -207,99 +207,86 @@ explains tag filtering, source metadata, and review criteria.
 
 ### Image downloader
 
-Open **Open image downloader** under **2. Download images (optional)**. Add a
-Danbooru or Gelbooru search, enter one character/tag with optional rating and
-score filters, set a positive **Target image count**, and click **Start downloads**.
-The target is the desired total of matching images in images/ and done/; existing images
-reduce the amount downloaded. Optional blacklist tags apply to all rows.
-Edit searches directly in the queue: double-click a cell or select a row and
-press **F2**. **Enter** commits, **Escape** cancels, and **Tab** moves between
-cells. Edits are saved when committed. New rows default to a target of 200.
-Older saved rows without a target use their previous limit as the initial target.
-The queue's **Status** column marks queued searches, highlights the running row
-with its download count, and records finished, stopped, or failed searches.
-Finished means the search ended; it does not guarantee that all requested images
-were available or that automatic captioning has finished. Editing a search resets
-its status to queued.
-Starting downloads again skips finished rows, including after reopening the app.
-Stopped, failed, and finished-with-errors rows remain eligible to retry. Change
-a row's source, tags, or target to queue a finished search again.
-The `animated` tag is always blacklisted internally, even when the blacklist
-field is empty.
+Open **2. Download images (optional)** → **Open image downloader** in the
+captioning GUI. You can download images without Ollama. The downloader saves
+each original in `images/` with matching `.txt` tags and `.csv` metadata.
 
-Use the downloader's **Missing characters** tab to find Danbooru character tags
-created on or after a date (UTC). Set the minimum total Danbooru post count,
-the target images per character for **General**, **Sensitive**, **Questionable**,
-and **Explicit**, and either **Absent only** or **Below target**. A target of `0`
-skips that rating. Discovery adds separate rows for every underfilled rating.
-The optional **Add official art row** setting (off by default, target `10`) adds one Danbooru
-row per underfilled character with `official_art` and no rating restriction,
-regardless of the selected download sources. Only images tagged with both the
-character and `official_art` count toward this target; these images can also count
-toward their rating targets. This row sorts by score without applying the minimum score filter.
-Each rating is counted independently using the dataset's safety tags: `safe`,
-`sensitive`, `nsfw` without `explicit`, and `explicit`, respectively. Images
-without safety tags do not count toward a rating target.
-Duplicate MD5s with conflicting safety tags count only toward the most
-restrictive recorded rating (Explicit, Questionable, Sensitive, then General).
-**Absent only** means
-the character is entirely absent; **Below target** also fills missing ratings
-for characters already in the dataset.
-Enter an optional **Minimum score** number: `5` adds `score:>=5` to every generated
-rating search. Leave it blank for no score restriction. It filters downloads; the
-minimum post count and existing dataset count still consider all images.
-Counts use unique MD5 images in `images/` and `done/`, including queued batches.
-Source `.txt` files provide matching tags; if missing or empty, target counting uses the
-image's `.tag` file instead.
-Choose Danbooru, Gelbooru, or both as download sources; character discovery always uses Danbooru.
-Click **Find and add missing characters** to append searches without starting
-downloads. Existing searches are retained and duplicates are skipped.
-**Add character** opens a text field for one tag and adds its rating rows using
-the current sources, targets, minimum score, and optional official-art row.
-Manual additions bypass discovery date, minimum-post, and variant filters.
-Duplicate searches are skipped, matching images already in the dataset count
-toward download targets, and the last discovery export remains available.
-Rerunning discovery updates targets on matching eligible searches it generated. Editing a search
-manually keeps its custom target on subsequent discovery runs.
-Both sources use the same target for each rating, so Gelbooru fills any remaining gap. Review the
-search queue before starting downloads. Discovery settings are remembered,
-and **Export last results as JSON** saves the eligible character list.
-**Export character tags as TXT** saves all discovered names once, comma-separated,
-for example `classic_sombra, beauty\_(nikke)`.
-Tag creation dates describe when the tag was added to Danbooru, not when a
-character debuted or when its first image was posted.
-Danbooru requests retry temporary HTTP 429, 500, 502, 503, and 504 responses
-up to four times with increasing waits. Discovery displays retry progress;
-Cancel interrupts the waiting period. Persistent discovery errors leave the
-search queue unchanged. The activity log preserves discovery steps and retries;
-failures name the last step to help identify the affected request.
-The oldest-image check requests the lowest-ID matching post using
-`order:id_asc limit:1` and checks its creation date. It includes deleted records
-when accessible, without sorting by creation date or scanning every matching post.
-HTTP 500 indicates a server error; HTTP 429 indicates
-a rate-limit response.
-Optionally set **Oldest image on/after** as a second, independent date filter.
-The earliest accessible Danbooru post must fall between that date and today,
-inclusive (UTC). Leave it blank to disable. The age lookup ignores download score,
-rating, and blacklist filters and includes deleted records when the API exposes
-them. Inaccessible posts can make this check incomplete. Candidates without an
-accessible post are skipped when the filter is enabled.
-Character discovery always checks tag name/category history. It checks the earliest available version for the tag ID and skips
-only history strictly before the cutoff; changes within the date range remain
-eligible. Missing history does not exclude a tag. This adds an API lookup per
-eligible candidate and does not trace aliases to separate replacement tag IDs.
-Optionally enable **Exclude likely outfit/variant tags (character implications)**.
-It skips a candidate only when an active implication points to another tag
-verified as Character category. This is not definitive: missing implications can
-let variants through, and umbrella character identities can cause false exclusions.
-No implication does not prove that a tag is a main character tag. The option is
-off by default and its setting is saved. It affects future discovery results,
-not searches already in the queue.
+#### Download a specific tag
 
-Enable **Caption automatically** to process downloads in batches (default: 50)
-while downloading continues. Manage batches in the captioner's **Queue** tab.
-**Pause queue** lets the active batch finish; **Stop** interrupts active captioning.
-Use **Retry selected** and **Resume queue** to continue failed or stopped batches.
+1. In **Search queue**, click **Add search** and choose **Danbooru** or **Gelbooru**.
+2. Double-click **Search tags** and enter a query such as `blue_hair rating:general score:>=5`.
+   Use underscores within a tag and spaces between filters.
+3. Set **Target image count** to a positive number (default `200`).
+4. Optionally add a shared **Tag blacklist** under **Filters & captioning**.
+   For example, `watermark tall_image` skips posts with either tag.
+   The downloader always excludes `animated`.
+5. Click **Start downloads**. Rows run in order. Check **Activity** for skipped
+   posts, errors, and the number of images saved.
+
+**The target is the total you want in your dataset.** If you already have 75
+matching images and set a target of 100, the downloader looks for up to 25 more.
+It counts unique MD5s in `images/` and `done/`, including queued batches.
+It reads tags from `.txt`, falling back to `.tag` if the text file is missing
+or empty. Score filters apply only to new downloads.
+
+Each row accepts one positive tag, optionally combined with `official_art`,
+one rating, one score filter, and score sorting.
+
+| Search tags | Result |
+| --- | --- |
+| `blue_hair` | Any rating, with no minimum score |
+| `blue_hair rating:general score:>=5` | General posts scoring at least 5 |
+| `character_name official_art order:score` | Official art sorted by score on Danbooru. Use `sort:score` on Gelbooru. |
+
+Replace `character_name` with the site's character tag. For several characters,
+add one row per character or use **Missing characters**.
+
+#### Find missing characters
+
+Use **Missing characters** to build a queue from Danbooru's character tags.
+Discovery uses Danbooru even when you download from Gelbooru.
+
+1. Set **Tag created on/after** (UTC) and **Minimum posts on Danbooru**.
+   The date refers to when Danbooru added the tag. Use **Oldest image on/after**
+   to also check the oldest accessible post.
+2. Choose **Absent only** for characters missing entirely from your dataset,
+   or **Below target** to fill gaps for characters you already have.
+3. Set separate targets for **General**, **Sensitive**, **Questionable**, and
+   **Explicit**. Set a rating to `0` to skip it. With **Both** sources selected,
+   Gelbooru fills the gap left by Danbooru. The targets are shared.
+4. Click **Find and add missing characters**, or use **Add character** for a
+   single known tag. Review the new rows in **Search queue** and click
+   **Start downloads** when ready.
+
+For example, with **Below target**, a General target of 50 and a Sensitive
+target of 20, a character with 50 General and 8 Sensitive images needs only
+12 more Sensitive images if the other ratings are disabled.
+
+See [Missing characters](docs/tools.md#missing-characters) for official art,
+variant filtering, rating counts, exports, and discovery errors.
+
+#### Resume or repeat a search
+
+The downloader remembers searches and settings across sessions. **Finished**
+means the search ended. Results can run out before the target is reached,
+and captioning may still be running.
+
+- **Start downloads** skips finished rows and retries stopped, failed, or
+  finished-with-errors rows.
+- Change a finished row's source, tags, or target to queue it again.
+  Double-click or press **F2** to edit, **Enter** to save, **Esc** to cancel,
+  or **Tab** to move between cells.
+
+#### Caption while downloading
+
+Keep the captioning GUI open and choose your caption settings. In **Filters &
+captioning**, enable **Caption downloaded images automatically** and set
+**Images per batch** (default `50`). Any remaining images form a smaller final
+batch when downloads finish or stop.
+
+Track batches in the captioning GUI's **Queue** tab. **Pause queue** lets the
+current batch finish. **Stop** interrupts active captioning. Use **Retry selected**
+and **Resume queue** to continue stopped or failed batches.
 
 ### Dataset manager
 
