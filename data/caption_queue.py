@@ -6,7 +6,6 @@ import os
 import sqlite3
 import uuid
 import re
-import filecmp
 from contextlib import contextmanager
 from runtime_config import PROJECT_DIR
 
@@ -167,6 +166,24 @@ def cleanup_completed(identifier):
     return cleanup_batch(identifier, "Completed")
 
 
+def _check_destination(entry, target):
+    """Return whether a duplicate exists, raising on any conflict."""
+    if not target.is_symlink():
+        if not target.exists():
+            return False
+        if target.is_file() and entry.stat().st_size == target.stat().st_size:
+            # filecmp caches results by size and mtime, even with shallow=False.
+            # Read fresh bytes before discarding the batch copy.
+            with entry.open("rb") as source, target.open("rb") as existing:
+                while True:
+                    chunk = source.read(1024 * 1024)
+                    if chunk != existing.read(1024 * 1024):
+                        break
+                    if not chunk:
+                        return True
+    raise FileExistsError(f"Cannot return {entry.name}: a different file already exists in images/.")
+
+
 def cleanup_batch(identifier, status="Cancelled"):
     """Return unused files to images/ and delete the folder and queue record."""
     if status not in ("Completed", "Cancelled"):
@@ -202,24 +219,18 @@ def cleanup_batch(identifier, status="Cancelled"):
                 for entry in entries:
                     if entry.name in disposable:
                         continue
-                    target = destination / entry.name
-                    if target.exists() and (target.is_symlink() or not target.is_file()
-                                            or not filecmp.cmp(entry, target, shallow=False)):
-                        raise FileExistsError(f"Cannot return {entry.name}: a different file already exists in images/.")
+                    _check_destination(entry, destination / entry.name)
                 for entry in entries:
                     if entry.name in disposable:
                         entry.unlink(missing_ok=True)
                         continue
                     target = destination / entry.name
-                    if target.exists():
-                        if target.is_symlink() or not target.is_file() or not filecmp.cmp(entry, target, shallow=False):
-                            raise FileExistsError(f"Cannot return {entry.name}: a different file already exists in images/.")
+                    if _check_destination(entry, target):
+                        entry.unlink()
                     else:
                         # Both paths are on the same filesystem. Publish a whole
                         # file atomically, without overwriting a racing target.
                         publish_file(entry, target, overwrite=False)
-                        continue
-                    entry.unlink()
                 folder.rmdir()
             db.execute("DELETE FROM jobs WHERE id=? AND status=?", (identifier, status))
         return True

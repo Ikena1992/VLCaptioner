@@ -286,10 +286,17 @@ class PipelineGUI:
         for name in OPTION_NAMES:
             getattr(self, name).trace_add("write", lambda *args, name=name: self.options_changed(name))
         self.update_step_plan()
-        root.after(100, self.read_events)
+        self._events_job = root.after(100, self.read_events)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh_setup()
-        root.after(1000, self.poll_queue)
+        self._queue_job = root.after(1000, self.poll_queue)
+        root.bind("<Destroy>", self._cancel_polling, add="+")
+
+    def _cancel_polling(self, event):
+        if event.widget is self.root:
+            for job in (self._events_job, self._queue_job, self._settings_save_job):
+                if job is not None:
+                    self.root.after_cancel(job)
 
     def toggle_queue(self):
         self.queue_paused = not self.queue_paused
@@ -305,6 +312,7 @@ class PipelineGUI:
             self.progress.set(f"Could not change the queued batch: {error}")
 
     def poll_queue(self):
+        self._queue_job = None
         if self.closing:
             return
         try:
@@ -359,7 +367,7 @@ class PipelineGUI:
                     self.request_start(job)
         except (OSError, caption_queue.sqlite3.Error) as error:
             self.progress.set(f"Queue unavailable: {error}")
-        self.root.after(1000, self.poll_queue)
+        self._queue_job = self.root.after(1000, self.poll_queue)
 
     def add_advanced_option(self, title, variable, explanation, parent=None):
         parent = self.advanced if parent is None else parent
@@ -784,6 +792,7 @@ class PipelineGUI:
         self.events.put(("done", code, shared_failure))
 
     def read_events(self):
+        self._events_job = None
         try:
             for _ in range(200):
                 event = self.events.get_nowait()
@@ -893,7 +902,7 @@ class PipelineGUI:
             pass
         except (OSError, ValueError, TypeError, caption_queue.sqlite3.Error) as error:
             self.append(f"Could not update caption progress: {error}\n")
-        self.root.after(20 if not self.events.empty() else 100, self.read_events)
+        self._events_job = self.root.after(20 if not self.events.empty() else 100, self.read_events)
 
     def terminate_process_tree(self):
         process = self.process

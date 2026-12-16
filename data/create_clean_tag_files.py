@@ -26,6 +26,7 @@ Important:
 
 from __future__ import annotations
 
+from caption_characters import filter_character_exclusions
 from file_io import atomic_write_text
 
 from runtime_config import pipeline_images
@@ -461,7 +462,7 @@ def build_tag_list(
             *([year_tag] if year_tag else []),
             *safety_tags,
             *count_tags,
-            *character_tags,
+            *filter_character_exclusions(character_tags),
             *copyright_tags,
             *artist_tags,
             *general_tags,
