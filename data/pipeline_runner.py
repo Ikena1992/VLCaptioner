@@ -24,6 +24,7 @@ def main() -> int:
     parser.add_argument("--overwrite-caption-files", action="store_true")
     parser.add_argument("--add-year-tag", action="store_true")
     parser.add_argument("--add-copyright-tags", action="store_true")
+    parser.add_argument("--use-torii", action="store_true", help="Generate and use optional Torii reports.")
     parser.add_argument("--refiner-thinking", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--refiner-json", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--lighting-tags", action="store_true", help="Append Booru Lighting Tagger tags.")
@@ -52,7 +53,7 @@ def run_pipeline(args):
                    add_year_tag=args.add_year_tag, add_copyright_tags=args.add_copyright_tags,
                    overwrite_caption_files=args.overwrite_caption_files,
                    refiner_thinking=args.refiner_thinking, refiner_json=args.refiner_json,
-                   lighting_tags=args.lighting_tags)
+                   lighting_tags=args.lighting_tags, use_torii=getattr(args, "use_torii", False))
     for stage in STAGES:
         reason = stage_skip_reason(stage, images, **options)
         if reason:
@@ -70,7 +71,7 @@ def run_pipeline(args):
                 args.add_year_tag,
                 args.add_copyright_tags,
                 args.overwrite_caption_files,
-                args.refiner_thinking, args.refiner_json,
+                args.refiner_thinking, args.refiner_json, use_torii=options["use_torii"],
             ),
             cwd=ROOT,
         )

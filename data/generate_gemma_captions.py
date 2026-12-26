@@ -59,11 +59,29 @@ class LazyModelClient:
         return self.client.chat(model, *args, **kwargs)
 
 
-def validate_caption(text, kind, payload=None, *, prompt=""):
+_CLOSING_COMMENTARY = re.compile(
+    r"(?<=[.!?])\s+The overall (?:composition|scene) "
+    r"(?:focuses on|emphasizes|highlights|is centered on|is explicit\b)"
+    r'[^.!?"“”]*[.!?]\Z',
+    re.IGNORECASE,
+)
+
+
+def validate_caption(text, kind, payload=None, *, prompt="", reference=""):
     normalized = normalize_caption_output(text)
     issues = caption_text_issues(normalized, f".{kind}")
     if not normalized:
         issues = [f"{kind.capitalize()} caption was empty after normalization"]
+    if kind == "long" and prompt and not issues:
+        # Restrict cleanup to a standalone final sentence, never a quoted block.
+        normalized = _CLOSING_COMMENTARY.sub("", normalized)
+    if kind == "short" and normalized:
+        body = caption_reference(normalized)
+        count = len(body.split())
+        if count > 85:
+            issues.append(f"Short caption has {count} words. Rewrite in 40-65 words, maximum 85")
+        if reference and body.casefold().split() == reference.casefold().split():
+            issues.append("Short caption repeats the long caption. Write a new concise summary")
     if unsupported_skin_shine(normalized, prompt):
         issues.append("Omit skin shine because the shiny_skin tag is absent")
     if payload and payload.get("done_reason") == "length":
@@ -296,7 +314,7 @@ def write_result(image_path, short_text, long_text, artist_names=None, preserve_
             raise
 
 
-def discover_images(prompt_builder, parquet_captions, overwrite_caption_cache=False, overwrite_caption_files=False, prepare_tags=None, create_json=False):
+def discover_images(prompt_builder, parquet_captions, overwrite_caption_cache=False, overwrite_caption_files=False, prepare_tags=None, create_json=False, use_torii=False):
     explanations = fallback = None
     prompts = {}
     parquet_cache_prompts = {}
@@ -331,7 +349,7 @@ def discover_images(prompt_builder, parquet_captions, overwrite_caption_cache=Fa
             fallback = prompt_builder.load_wiki_explanations(prompt_builder.WIKI_CACHE_DB)
         try:
             if not complete or uses_parquet:
-                torii_output = "" if uses_parquet else read_optional_text(image.with_suffix(".toriiOutput"))
+                torii_output = "" if uses_parquet or not use_torii else read_optional_text(image.with_suffix(".toriiOutput"))
                 built = prompt_builder.build_gemma_prompts(image, explanations, fallback, torii_output)
                 if built and uses_parquet:
                     parquet_cache_prompts[image] = built["long"]
@@ -476,13 +494,20 @@ def generate_caption(
     thinking=False,
 ):
     prompt = prompts[image_path][kind]
+    reference = ""
     if kind == "short" and long_caption:
-        prompt += (
-            "\n\n# Long caption to summarize\n<long_caption>\n"
-            f"{caption_reference(long_caption, load_artist_names(image_path))}\n</long_caption>\n"
-            "Summarize this caption using the short-caption task and source "
-            "priorities above."
-        )
+        reference = caption_reference(long_caption, load_artist_names(image_path))
+        # Keep the short task last so the model finishes reading the constraints
+        # rather than continuing the long reference text.
+        context, separator, task = prompt.rpartition("\n# Task\n")
+        if separator:
+            prompt = f"{context}\n<long_caption>\n{reference}\n</long_caption>\n{separator}{task}"
+        else:
+            prompt += (
+                "\n\n# Long caption to summarize\n<long_caption>\n"
+                f"{reference}\n</long_caption>\n"
+                "Summarize this caption using the short-caption task and source priorities above."
+            )
     if thinking:
         prompt += "\nRefiner thinking mode: enabled."
     cached = None
@@ -490,7 +515,7 @@ def generate_caption(
         cached = get_cached_caption(image_path, kind, model, prompt, cache_path)
     if cached:
         try:
-            text = validate_caption(cached, kind, prompt=prompt)
+            text = validate_caption(cached, kind, prompt=prompt, reference=reference)
             tqdm.write(f"Cache hit: {image_path.with_suffix('.' + kind).name}")
             return text
         except CaptionReviewError:
@@ -522,12 +547,19 @@ def generate_caption(
         try:
             text, payload = refiner_request(client, model, request_prompt, image_path,
                                            request_options, thinking=thinking)
-            text = validate_caption(text, kind, payload, prompt=prompt)
+            text = validate_caption(text, kind, payload, prompt=prompt, reference=reference)
             break
         except CaptionReviewError as error:
             if attempt:
                 raise
             tqdm.write(f"Retrying {image_path.name} ({kind}): {error}")
+            if kind == "short":
+                request_prompt = prompt + (
+                    f"\n\nPrevious response rejected: {error}. Rewrite from scratch in "
+                    "two or three short sentences. Keep the main action and subjects, "
+                    "drop minor details and commentary, then finish with END_CAPTION."
+                )
+                continue
             request_prompt = prompt + (
                 f"\n\nPrevious response was rejected: {error}. "
                 "Write a fresh, complete caption from the supplied sources. "
@@ -677,6 +709,7 @@ def main(argv=None):
     )
     parser.add_argument("--add-year-tag", action="store_true", help="Add post upload year to .tag files.")
     parser.add_argument("--add-copyright-tags", action="store_true", help="Add copyright/series tags to .tag files.")
+    parser.add_argument("--use-torii", action="store_true", help="Include available Torii reports in refinement.")
     parser.add_argument("--refiner-thinking", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--refiner-json", action=argparse.BooleanOptionalAction, default=None)
     args = parser.parse_args(argv)
@@ -705,7 +738,7 @@ def main(argv=None):
     parquet = load_parquet_captions(SCRIPT_DIR / "parquet", local_stems)
     prompts, skipped, parquet_cache_prompts = discover_images(
         load_prompt_builder(), parquet, args.overwrite_caption_cache,
-        args.overwrite_caption_files, prepare_tags=finish_image.prepare_tags, create_json=create_json,
+        args.overwrite_caption_files, prepare_tags=finish_image.prepare_tags, create_json=create_json, use_torii=args.use_torii,
     )
     cached_parquet = cache_parquet_long_captions(
         parquet,

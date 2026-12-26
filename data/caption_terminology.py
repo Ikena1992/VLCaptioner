@@ -1,7 +1,6 @@
 """Exact Danbooru terminology anchors for natural-language captions.
 
-Matching ground-truth tags must appear verbatim in the caption so tag and
-natural-language training use the same wording.
+Use precise terms for visible details and keep contextual labels out of prose.
 """
 
 import re
@@ -426,13 +425,16 @@ def normalize_tag(tag: str) -> str:
     return " ".join(tag.strip().lower().replace("_", " ").split())
 
 
+CONTEXT_ONLY_TERMS = frozenset({"cumdump", "public use"})
+
+
 def required_caption_terms(raw_tags: list[str]) -> list[str]:
     """Return unique exact caption terms in source-tag order."""
     terms = []
     seen = set()
     for tag in raw_tags:
         normalized = normalize_tag(tag)
-        if normalized in EXACT_CAPTION_TERMS and normalized not in seen:
+        if normalized in EXACT_CAPTION_TERMS and normalized not in CONTEXT_ONLY_TERMS and normalized not in seen:
             terms.append(normalized)
             seen.add(normalized)
     return terms

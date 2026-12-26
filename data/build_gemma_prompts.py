@@ -45,7 +45,7 @@ SIMPLE_BACKGROUND_TAGS = {
 }
 
 MULTI_CHARACTER_TAGS = {
-    "2girls", "2boys", "3girls", "3boys",
+    "duo", "2girls", "2boys", "3girls", "3boys",
     "4girls", "4boys", "5girls", "5boys",
     "6+girls", "6+boys", "multiple girls", "multiple boys",
 }
@@ -210,10 +210,10 @@ def get_sentence_rules(
     raw_tags_set: set[str],
 ) -> list[str]:
 
-    if character_count == 1 and simple_back:
+    if character_count == 1 and not has_multi and simple_back:
         return ["Use 1-2 sentences, more only if needed for visible text. "]
 
-    if character_count == 1:
+    if character_count == 1 and not has_multi:
         return ["Use 1-3 sentences, more only if needed for visible text. "]
 
     if character_count >= 5:
@@ -236,13 +236,7 @@ def get_sentence_rules(
 
     if has_multi:
         return [
-            "Use 3-5 sentences, more only if needed for visible text. ",
-            "Use visible features to distinguish between different characters. ",
-        ]
-
-    if "1boy" in raw_tags_set and "1girl" in raw_tags_set:
-        return [
-            "Use 2-3 sentences, more only if needed for visible text. ",
+            "Use 2-4 sentences, more only if needed for visible text. ",
             "Use visible features to distinguish between different characters. ",
         ]
 
@@ -353,6 +347,7 @@ def build_caption_prompts(
     has_multi: bool,
     has_text: bool,
     franchise: str,
+    torii_content: str = "",
 ) -> dict[str, str]:
 
     common_rules = [
@@ -360,19 +355,22 @@ def build_caption_prompts(
         "Treat the supplied tags in <ground_truth_tags> as authoritative "
         "facts, not a complete list of scene details. A missing tag does "
         "not mean the corresponding detail is absent. "
-        "Preserve the Torii report's descriptions of nudity, exposed anatomy, "
-        "sexual poses and actions, penetration, bodily contact, fluids, sex "
-        "toys, and restraints unless they contradict the tags. Do not remove "
-        "these details just because you cannot recognize them in the image. "
-        "Use the image to correct and expand the remaining scene details. ",
-        "Describe details supported by the image, the tags, or the Torii "
-        "report according to those priorities. Do not invent hidden anatomy, "
-        "clothing, objects, or actions. Describe visible crops and overlaps "
-        "without guessing what lies behind them. ",
-        "Use direct, specific wording for actions and anatomy. State who does "
-        "what to whom, including the body parts and contact specified by the "
-        "tags or Torii report. Do not soften these facts, replace them with "
-        "vague terms, or qualify them with 'seems', 'possibly', or 'suggests'. ",
+        "Use any report only as a secondary reference. The image decides "
+        "framing, visible writing, placement, contact and attachment. ",
+        "A tag establishes only what it explicitly states. Theme and role "
+        "labels describe context. Never turn them into objects, locations or "
+        "events. Co-occurring tags alone establish no physical connection. "
+        "Use precise terms in grammatical sentences where they apply. ",
+        "Trace each object to its visible point of attachment or support. "
+        "Overlap alone does not establish contact. Describe container contents "
+        "only when visible inside. If a connection is hidden or unclear, "
+        "describe the objects separately and omit the uncertain relationship. ",
+        "Use specific verbs and name the actor, action and target. Trace "
+        "each hand to its wrist and arm before assigning it. If only a hand "
+        "is visible and its owner is unclear, describe the hand by position. "
+        "Distinguish holding an object near someone from putting it on them. "
+        "Follow straps, cords and chains to their visible endpoints. "
+        "Omit unsupported details instead of guessing. ",
         "Use the framing term 'close-up' only when the exact ground-truth tag "
         "'close-up' appears in <ground_truth_tags>. Otherwise, do not use "
         "that term, even if the image or Torii report suggests tight framing. ",
@@ -387,6 +385,9 @@ def build_caption_prompts(
         "Do not call the scene an image, anime, artwork, or illustration. "
         "Omit quality labels such as 'masterpiece', '8k', or 'high-resolution', "
         "subjective praise, emotional interpretation, and flowery language. ",
+        "Check the frame edges before describing the crop. Only use full-body "
+        "when the entire figure including the feet is visible. Distinguish "
+        "check marks from tallies and transcribe each text block separately. "
         "Omit statements about absent text, speech bubbles, logos, props, or "
         "other elements, even if the Torii report includes them. Describe "
         "plain backgrounds and empty space by their visible color and layout. ",
@@ -402,8 +403,13 @@ def build_caption_prompts(
 
     if has_multi or len(character_names) > 1:
         common_rules.append(
-            "Distinguish characters by name or visible features and clearly "
-            "describe their positions and interactions. "
+            "First silently map each person by position and distinctive features. "
+            "Keep clothing, markings and actions with their owner. A tag for "
+            "one subject need not apply to everyone. Name both participants "
+            "when a pronoun could reverse who is doing what. Trace body "
+            "contours behind crossing limbs. Assign each sleeve to its arm "
+            "and each torso detail to the torso it is drawn on. A named "
+            "subject may share the scene with an unnamed or cropped person. "
         )
 
     common_rules.append(
@@ -413,7 +419,8 @@ def build_caption_prompts(
         "paraphrase, romanize, or normalize it. Describe ordering, relative "
         "position, alignment, size hierarchy, font/style, color, spacing, and "
         "arrangement of text blocks where visible. Do not guess unreadable "
-        "wording. Exclude watermarks from captions. When writing is absent, "
+        "wording. Exclude watermarks, copyright notices and artist credits. "
+        "When writing is absent, "
         "omit the topic. Follow the writing coverage in the caption task. "
     )
 
@@ -430,9 +437,7 @@ def build_caption_prompts(
             )
 
     context = [
-        "<torii_report>\n",
-        "{torii_output}",
-        "\n</torii_report>\n\n",
+        f"<torii_report>\n{torii_content}\n</torii_report>\n\n" if torii_content else "",
         "<ground_truth_tags>\n",
         ", ".join(raw_tags) if raw_tags else "None",
         "\n</ground_truth_tags>\n\n",
@@ -450,9 +455,8 @@ def build_caption_prompts(
     shared_context = "".join(context)
 
     short_rules = [
-        "Write one compact paragraph, usually 40-70 words. Never exceed 85 "
-        "words unless required character names or visible text make that "
-        "impossible. Include only the scene's essential facts: main subjects, "
+        "Write a new compact paragraph of 40-65 words, at most 85 words. "
+        "Include only the scene's essential facts: main subjects, "
         "defining appearance, central action or pose, and the setting and "
         "relationships needed to understand the scene. ",
     ]
@@ -465,14 +469,12 @@ def build_caption_prompts(
         )
     )
     short_rules.append(
-        "If <long_caption> is supplied, summarize it according to the source "
-        "priorities above without adding facts. Preserve the central actions, "
-        "exposed anatomy, and involved subjects specified by the tags or Torii "
-        "report; state them before secondary appearance or setting details. "
-        "Omit secondary clothing details, minor props, decorations, lighting "
-        "nuances, and extra spatial relations unless needed to distinguish the "
-        "scene. Mention writing only when central to the scene. Use full "
-        "sentences rather than compressed adjective chains. "
+        "Use the long caption as evidence, never as text to copy. Start "
+        "with the main subject and action. Preserve the central contact and "
+        "anatomical details, with the right subjects. Omit secondary clothing "
+        "details, minor props, lighting and peripheral writing. Include only "
+        "text essential to understanding the scene. Drop secondary details "
+        "before shortening the main action. Use complete sentences. "
     )
 
     long_rules = [
@@ -505,6 +507,48 @@ def build_caption_prompts(
         "ambiguous to identify and are not established by those sources. ",
     ]
 
+    long_rules.append(
+        "Cross-check the tags for distinctive features such as pupil shapes, "
+        "hairstyle, jewelry and piercing locations. Include each supported "
+        "feature even when the report omits it. Detached sleeves alone "
+        "do not establish a matching top. Describe visible shapes and "
+        "colors in blurred backgrounds without naming an unrecognizable place. "
+    )
+    final_check = ""
+    if has_bag(raw_tags_set):
+        final_check += (
+            "Bag check: ignore the report's claims about bag contents. Inspect "
+            "the opening and sides yourself. For an opaque bag with no clearly "
+            "visible contents, describe only its exterior and how it is held. "
+            "Trace hanging objects upward to their actual attachment points "
+            "on clothing, the body or other supports. Keep them separate from "
+            "the bag unless visibly attached to it. Objects alongside a bag "
+            "can hang from clothing. If their tops lie outside the bag edges, "
+            "describe their position beside the bag without assigning a support. "
+        )
+    if "body writing" in raw_tags_set:
+        final_check += (
+            "Read body writing directly from the image. Ignore guessed letters "
+            "in the report. Describe groups of strokes as marks unless they "
+            "clearly form words. Keep the case and position of separate lines. "
+        )
+    final_check += (
+        "Distinguish garment edges separated by exposed skin. For hanging "
+        "objects, describe where their top ends sit on the figure. Use "
+        "positional wording such as 'along' or 'beside' instead of claiming "
+        "attachment unless a fastening is clearly visible. "
+        "Before answering, silently compare the draft with the image. Check "
+        "the crop, visible writing, counts and what holds or contains each "
+        "object. Correct discrepancies and remove guesses. End with the last "
+        "visible detail. Do not conclude with the overall composition, mood, "
+        "symbolism, artistic style or what the scene emphasizes. Never "
+        "state a content rating or end with a sentence starting 'The overall'. "
+    )
+    short_rules.append(
+        final_check + "Check the word count silently. Return only the new summary "
+        "in at most 85 words, followed by END_CAPTION."
+    )
+    long_rules.append(final_check + "Output only the caption followed by END_CAPTION.")
     return {
         "short": shared_context + "\n# Task\n" + "".join(short_rules),
         "long": shared_context + "\n# Task\n" + "".join(long_rules),
@@ -514,6 +558,19 @@ def build_caption_prompts(
 # -------------------------------------------------
 # Core Logic
 # -------------------------------------------------
+def has_bag(tags: set[str]) -> bool:
+    return any(tag == "bag" or tag.endswith(" bag") for tag in tags)
+
+
+def separate_bag_claims(report: str) -> str:
+    """Keep candidate items while leaving their placement to the image."""
+    return re.sub(
+        r"\b(bags?)\s+(?:filled with|full of|containing)\s+",
+        r"\1. Check separately in the image for ",
+        report, flags=re.IGNORECASE,
+    )
+
+
 def build_gemma_prompts(
     image_path: Path,
     char_explanations: dict[str, str],
@@ -547,6 +604,8 @@ def build_gemma_prompts(
 
     raw_tags_normalized = [normalize_tag(t) for t in raw_tags]
     raw_tags_set = set(raw_tags_normalized)
+    if has_bag(raw_tags_set):
+        torii_content = separate_bag_claims(torii_content)
 
     metadata = read_image_metadata(image_path)
     character_names, character_descriptions = load_character_data(
@@ -558,14 +617,13 @@ def build_gemma_prompts(
     if "original" in franchise.lower():
         franchise = ""
 
-    has_multi = any(tag in raw_tags_set for tag in MULTI_CHARACTER_TAGS)
+    has_multi = bool(raw_tags_set & MULTI_CHARACTER_TAGS) or len(
+        raw_tags_set & {"1girl", "1boy", "1other"}
+    ) > 1
     has_text = detect_text(raw_tags_set)
     simple_back = any(tag in raw_tags_set for tag in SIMPLE_BACKGROUND_TAGS)
 
-    if not torii_content:
-        torii_content = "No Torii report is available; use the supplied image directly."
-
-    prompts = build_caption_prompts(
+    return build_caption_prompts(
         raw_tags=raw_tags,
         raw_tags_set=raw_tags_set,
         character_names=character_names,
@@ -574,17 +632,18 @@ def build_gemma_prompts(
         has_multi=has_multi,
         has_text=has_text,
         franchise=franchise,
+        torii_content=torii_content,
     )
-    return {
-        caption_kind: prompt.replace("{torii_output}", torii_content)
-        for caption_kind, prompt in prompts.items()
-    }
 
 
 # -------------------------------------------------
 # Main
 # -------------------------------------------------
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--use-torii", action="store_true")
+    args = parser.parse_args()
     if not IMAGES_DIR.exists():
         raise FileNotFoundError(f"Images folder not found: {IMAGES_DIR}")
 
@@ -604,7 +663,7 @@ if __name__ == "__main__":
         torii_file = image.with_suffix(".toriiOutput")
         torii_output = (
             torii_file.read_text(encoding="utf-8").strip()
-            if torii_file.exists()
+            if args.use_torii and torii_file.exists()
             else ""
         )
         prompts = build_gemma_prompts(

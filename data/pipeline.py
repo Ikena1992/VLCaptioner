@@ -28,8 +28,8 @@ STAGES = (
     Stage("fetch_character_explanations.py", "Fetch character explanations"),
     Stage("create_metadata_csvs.py", "Create metadata CSV files"),
     Stage("create_vlm_character_descriptions.py", "Create character descriptions"),
-    Stage("generate_torii_captions.py", "Generate Torii captions"),
-    Stage("normalize_torii_captions.py", "Normalize Torii captions"),
+    Stage("generate_torii_captions.py", "Generate Torii captions", "use_torii"),
+    Stage("normalize_torii_captions.py", "Normalize Torii captions", "use_torii"),
     Stage("generate_gemma_captions.py", "Generate refined captions and finalize images"),
 )
 
@@ -37,7 +37,9 @@ STAGES = (
 def stage_description(stage, overwrite_danbooru_txt=False, skip_wd14_high_confidence=False,
                       overwrite_caption_cache=False, overwrite_caption_files=False,
                       add_year_tag=False, add_copyright_tags=False, refiner_thinking=None, refiner_json=None,
-                      lighting_tags=False):
+                      lighting_tags=False, use_torii=False):
+    if stage.optional_key == "use_torii" and not use_torii:
+        return "Torii analysis is turned off"
     if stage.script == "tag_images_with_lighting.py":
         return "Append missing lighting tags; preserve existing tags" if lighting_tags else "Lighting tagging is turned off"
     if stage.script == "fetch_danbooru_tags.py":
@@ -68,6 +70,8 @@ def stage_description(stage, overwrite_danbooru_txt=False, skip_wd14_high_confid
 
 def stage_skip_reason(stage, image_folder, overwrite_danbooru_txt=False,
                       skip_wd14_high_confidence=False, **options):
+    if stage.optional_key == "use_torii" and not options.get("use_torii", False):
+        return "Torii analysis is turned off"
     if stage.script == "tag_images_with_lighting.py" and not options.get("lighting_tags", False):
         return "Lighting tagging is turned off"
     def has_tags(path):
@@ -102,9 +106,12 @@ def stage_command(
     overwrite_caption_files=False,
     refiner_thinking=None,
     refiner_json=None,
+    use_torii=False,
 ):
     command = [python, str(ROOT / "data" / stage.script)]
     if stage.script == "generate_gemma_captions.py":
+        if use_torii:
+            command.append("--use-torii")
         for flag, enabled in (("refiner-thinking", refiner_thinking), ("refiner-json", refiner_json)):
             if enabled is not None:
                 command.append("--" + ("" if enabled else "no-") + flag)

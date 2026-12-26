@@ -63,7 +63,7 @@ For a local server, the default address is `http://localhost:11434`.
 
 The default models are:
 
-- Torii analysis: `hf.co/DraconicDragon/ToriiGate-0.5-GGUF:Q4_K_M`
+- Optional Torii analysis (off by default): `hf.co/DraconicDragon/ToriiGate-0.5-GGUF:Q4_K_M`
 - Caption refinement: `orcarouter/Qwen3.8-27B-Uncensored:q4_K_M`
 
 VLCaptioner automatically checks whether the configured models are installed
@@ -77,8 +77,14 @@ To download the models before starting a batch, run these commands on the
 Ollama host:
 
 ```console
-ollama pull hf.co/DraconicDragon/ToriiGate-0.5-GGUF:Q4_K_M
 ollama pull orcarouter/Qwen3.8-27B-Uncensored:q4_K_M
+```
+
+Only pull the following model if you plan to enable **Options → Use Torii analysis**
+or pass `--use-torii` to the CLI. This extra step may help smaller refiners.
+
+```console
+ollama pull hf.co/DraconicDragon/ToriiGate-0.5-GGUF:Q4_K_M
 ```
 
 The refinement model is configurable in `config.txt`. It must accept images
@@ -134,7 +140,7 @@ GELBOORU_API_KEY=
 | --- | --- |
 | `OLLAMA_URL` | Address of the local or remote Ollama server. |
 | `OLLAMA_MODEL` | Image-capable model used to refine captions. |
-| `TORII_OLLAMA_MODEL` | ToriiGate model used for image analysis. |
+| `TORII_OLLAMA_MODEL` | Required only when Torii analysis is enabled. |
 | `OLLAMA_TIMEOUT_SECONDS` | Maximum wait for an Ollama request, in seconds. |
 | `OLLAMA_CONTEXT_SIZE` | Refinement context window. Defaults to `65536`. High-resolution images may need more. |
 | `DANBOORU_LOGIN`, `DANBOORU_API_KEY` | Credentials used for Danbooru metadata requests. |

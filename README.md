@@ -1,8 +1,9 @@
 # VLCaptioner
 
 VLCaptioner (Visual Language Captioner) prepares image datasets with short
-captions, detailed captions, and Danbooru-style tags. It uses ToriiGate to
-analyze images and a second Ollama vision model to refine the captions.
+captions, detailed captions, and Danbooru-style tags. An Ollama vision model
+captions each image directly by default. Optional ToriiGate analysis can help
+smaller models.
 Finished images and text files are saved in `done/`.
 
 It is primarily designed for datasets from **Danbooru and Gelbooru**, using
@@ -82,9 +83,9 @@ For a remote server, change `OLLAMA_URL` to its private network address.
 | `GELBOORU_USER_ID` | Your numeric Gelbooru user ID, if using Gelbooru |
 | `GELBOORU_API_KEY` | Your Gelbooru API key, if using Gelbooru |
 
-VLCaptioner asks Ollama to download missing models when captioning starts.
-The first run can take longer; model downloads and inference happen on the Ollama
-host. Both models must accept images and fit its available memory.
+VLCaptioner asks Ollama to download missing models as needed. ToriiGate is only required when Torii analysis is enabled.
+The first run can take longer because model downloads and inference happen on the
+Ollama host. Each enabled model must accept images and fit its available memory.
 
 See [setup and configuration](docs/setup.md) for remote-server setup, optional
 Gelbooru credentials, manual model downloads, and AnimeTimm access.
@@ -129,7 +130,7 @@ and failures return `1`.
 ## Workflow
 
 ```text
-images/ → conversion → source tags + metadata → Torii analysis → refinement
+images/ → conversion → tags + metadata → optional Torii → refinement
                                                              ↓
                                                    caption quality check
                                                    ↙                  ↘
@@ -158,6 +159,7 @@ set in `config.txt` for the command line and first GUI launch.
 
 | Tab | Option | When to enable it |
 | --- | --- | --- |
+| Options | **Use Torii analysis** | Off by default. Torii can help smaller captioning models. More capable models may perform better without it. When off, the refiner ignores saved Torii reports. |
 | Options | **Enable refiner thinking** | Use reasoning with a compatible refiner; processing can take longer. |
 | Options | **Create .json files** | Generate MOSS layout prompts with item descriptions and bounding boxes. |
 | Options | **Bypass refinement caption cache** | Request fresh captions and, when JSON creation is enabled, regenerate JSON. |
@@ -332,6 +334,7 @@ pass. Images without tags still receive local tagging when needed.
 | `--overwrite-danbooru-txt` | Refresh existing source tags. |
 | `--overwrite-caption-cache` | Bypass refinement caches. |
 | `--overwrite-caption-files` | Replace existing `.long` and `.short` captions. |
+| `--use-torii` | Enable Torii analysis for this run. The CLI defaults to direct refinement. |
 | `--refiner-thinking` / `--no-refiner-thinking` | Override configured thinking mode. |
 | `--refiner-json` / `--no-refiner-json` | Override configured layout JSON generation. |
 

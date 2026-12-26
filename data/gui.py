@@ -31,7 +31,7 @@ import caption_queue
 SETTINGS_FILE = ROOT / "data" / "caches" / "captioner_settings.json"
 OPTION_NAMES = ("add_wd14_tags", "overwrite_danbooru_txt", "overwrite_caption_cache",
                 "overwrite_caption_files", "add_year_tag", "add_copyright_tags",
-                "refiner_thinking", "refiner_json", "lighting_tags")
+                "refiner_thinking", "refiner_json", "lighting_tags", "use_torii")
 
 
 def read_captioner_settings(path):
@@ -57,7 +57,7 @@ def image_count(folder):
                    for entry in entries)
 
 
-def check_setup(require_images=True):
+def check_setup(require_images=True, use_torii=False):
     count = image_count(ROOT / "images")
     messages = [f"✓ {count} image(s) in images/" if count else
                 "• Add images to images/, then check again." if require_images else
@@ -66,7 +66,8 @@ def check_setup(require_images=True):
         settings = read_settings(CONFIG_FILE)
     except (OSError, ValueError) as error:
         return False, "\n".join(messages + [f"• {error}. Copy config.example.txt to config.txt and edit it."])
-    required = ("OLLAMA_URL", "OLLAMA_MODEL", "TORII_OLLAMA_MODEL", "DANBOORU_LOGIN", "DANBOORU_API_KEY")
+    model_keys = ("OLLAMA_MODEL", "TORII_OLLAMA_MODEL") if use_torii else ("OLLAMA_MODEL",)
+    required = ("OLLAMA_URL", *model_keys, "DANBOORU_LOGIN", "DANBOORU_API_KEY")
     missing = [key for key in required if not settings.get(key) or settings[key].startswith("your-")]
     messages.append("• Set " + ", ".join(missing) + " in config.txt." if missing else "✓ Required config settings are present")
     url = settings.get("OLLAMA_URL", "").rstrip("/")
@@ -75,9 +76,9 @@ def check_setup(require_images=True):
             with urlopen(f"{url}/api/tags", timeout=4) as response:
                 models = json.load(response).get("models", [])
             installed = {(item.get("name") or item.get("model") or "").casefold() for item in models}
-            absent = [settings[key] for key in ("TORII_OLLAMA_MODEL", "OLLAMA_MODEL") if settings.get(key) and settings[key].casefold() not in installed]
+            absent = [settings[key] for key in model_keys if settings.get(key) and settings[key].casefold() not in installed]
             messages.append(f"✓ Ollama is reachable at {url}")
-            messages.append("• Models will download on first run: " + ", ".join(absent) if absent else "✓ Both vision models are installed")
+            messages.append("• Models will download on first run: " + ", ".join(absent) if absent else "✓ Required vision models are installed")
         except Exception as error:
             messages.append(f"• Cannot reach Ollama at {url}: {error}. Start Ollama and check the URL.")
             missing.append("OLLAMA_URL")
@@ -228,6 +229,12 @@ class PipelineGUI:
             "On: replace matching tag files with tags from a found post. Off: keep existing tag files and skip their lookup.",
             parent=self.tag_options,
         )
+        self.use_torii = tk.BooleanVar(value=False)
+        self.add_advanced_option(
+            "Use Torii analysis", self.use_torii,
+            "Torii can help smaller captioning models. More capable models may perform better without it. "
+            "When off, the refiner ignores saved Torii reports.",
+        )
         defaults = refiner_defaults()
         self.refiner_thinking = tk.BooleanVar(value=defaults["refiner_thinking"])
         self.add_advanced_option("Enable refiner thinking", self.refiner_thinking,
@@ -238,7 +245,7 @@ class PipelineGUI:
         self.overwrite_caption_cache = tk.BooleanVar()
         self.add_advanced_option(
             "Bypass refinement caption cache", self.overwrite_caption_cache,
-            "Bypass .long, .short and JSON caches. With JSON creation enabled, also regenerate existing JSON files. To replace completed long/short captions, enable the option below. Torii reports are reused.",
+            "Bypass .long, .short and JSON caches. With JSON creation enabled, also regenerate existing JSON files. To replace completed long/short captions, enable the option below. When enabled, Torii reuses existing reports.",
         )
         self.overwrite_caption_files = tk.BooleanVar(value=False)
         self.add_advanced_option(
@@ -388,7 +395,7 @@ class PipelineGUI:
                     add_copyright_tags=self.add_copyright_tags.get(),
                     overwrite_caption_files=self.overwrite_caption_files.get(),
                     refiner_thinking=self.refiner_thinking.get(), refiner_json=self.refiner_json.get(),
-                    lighting_tags=self.lighting_tags.get())
+                    lighting_tags=self.lighting_tags.get(), use_torii=self.use_torii.get())
 
     def restore_settings(self):
         try:
@@ -464,6 +471,8 @@ class PipelineGUI:
         if self._restoring_settings:
             return
         self._settings_dirty.add(name)
+        if name == "use_torii":
+            self.refresh_setup()
         self.update_step_plan()
         self.save_settings()
 
@@ -535,16 +544,16 @@ class PipelineGUI:
         self.check_button.configure(state="disabled")
         self.setup_message.set("Checking images, configuration, and Ollama…")
         try:
-            threading.Thread(target=self._check_setup, daemon=True).start()
+            threading.Thread(target=self._check_setup, args=(self.use_torii.get(),), daemon=True).start()
         except RuntimeError:
             self.events.put(("setup", False, "Could not start the setup check. Click Check again to retry."))
 
-    def _check_setup(self):
+    def _check_setup(self, use_torii):
         try:
-            result = check_setup(require_images=False)
+            result = check_setup(require_images=False, use_torii=use_torii)
         except Exception as error:
             result = (False, f"Setup check failed: {error}")
-        self.events.put(("setup", *result))
+        self.events.put(("setup", *result, use_torii))
 
     def append(self, value):
         follow = self.log.yview()[1] >= 0.99
@@ -698,17 +707,8 @@ class PipelineGUI:
         self.save_settings()
         threading.Thread(
             target=self.run_pipeline,
-            args=(
-                stages,
-                self.run_options["overwrite_danbooru_txt"],
-                self.run_options["overwrite_caption_cache"],
-                self.run_options["skip_wd14_high_confidence"],
-                self.run_options["add_year_tag"],
-                self.run_options["add_copyright_tags"],
-                self.run_options["overwrite_caption_files"],
-                self.run_options["refiner_thinking"], self.run_options["refiner_json"],
-                self.run_options["lighting_tags"],
-            ),
+            args=(stages,),
+            kwargs=self.run_options.copy(),
             daemon=True,
         ).start()
 
@@ -724,6 +724,7 @@ class PipelineGUI:
         refiner_thinking=None,
         refiner_json=None,
         lighting_tags=False,
+        use_torii=False,
     ):
         code = 0
         shared_failure = False
@@ -734,7 +735,7 @@ class PipelineGUI:
                            add_year_tag=add_year_tag, add_copyright_tags=add_copyright_tags,
                            overwrite_caption_files=overwrite_caption_files,
                            refiner_thinking=refiner_thinking, refiner_json=refiner_json,
-                           lighting_tags=lighting_tags)
+                           lighting_tags=lighting_tags, use_torii=use_torii)
         try:
             for index, stage in enumerate(stages, 1):
                 if self.cancel_requested.is_set():
@@ -758,7 +759,7 @@ class PipelineGUI:
                     stage_command(stage, worker_python, overwrite_danbooru_txt,
                                   overwrite_caption_cache, skip_wd14_high_confidence,
                                   add_year_tag, add_copyright_tags,
-                                  overwrite_caption_files, refiner_thinking, refiner_json), cwd=ROOT,
+                                  overwrite_caption_files, refiner_thinking, refiner_json, use_torii=use_torii), cwd=ROOT,
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                     encoding="utf-8", errors="replace",
                     env={**os.environ, "PYTHONUNBUFFERED": "1", ENV_KEY: self.failure_file, "VLCAPTIONER_IMAGES": str(self.run_images)}, **options,
@@ -805,7 +806,11 @@ class PipelineGUI:
                             self.progress_bar.configure(value=100 * step_index / len(STAGES))
                         continue
                     if event[0] == "setup":
-                        _, self.setup_ready, message = event
+                        if len(event) == 4 and event[3] != self.use_torii.get():
+                            self.checking = False
+                            self.refresh_setup()
+                            continue
+                        _, self.setup_ready, message = event[:3]
                         pending_start = self.pending_start
                         self.pending_start = None
                         self.checking = False
