@@ -315,8 +315,10 @@ def build_character_authority_policy(character_names: list[str]) -> str:
         return (
             "# Character names\n"
             "This list is authoritative and contains every permitted "
-            "character name. Include each name exactly as listed at least "
-            "once in the caption. Use these names instead of generic terms "
+            "character name. Include each listed name at least once. Preserve "
+            "spelling and word order, capitalizing proper names in prose. "
+            "A title or alias may belong to the same person. Do not invent "
+            "an extra figure to match the number of names. Use these names "
             "for the corresponding subjects:\n"
             "<ground_truth_characters>\n"
             f"{names}\n"
@@ -350,12 +352,25 @@ def build_caption_prompts(
     torii_content: str = "",
 ) -> dict[str, str]:
 
+    # A player title can coexist with named avatars. A wiki example of
+    # another avatar's appearance is unreliable for identifying the people.
+    count = 2 if "duo" in raw_tags_set else 1 if "solo" in raw_tags_set else None
+    if count and len(character_names) > count:
+        title = "warrior of light"
+        named = [name for name in character_names if name.casefold() != title]
+        if len(named) == count:
+            character_names = named
+            character_descriptions = [
+                (name, description) for name, description in character_descriptions
+                if name.casefold() != title
+            ]
+
     common_rules = [
         "Write a factual scene description for training an image model. ",
         "Treat the supplied tags in <ground_truth_tags> as authoritative "
         "facts, not a complete list of scene details. A missing tag does "
         "not mean the corresponding detail is absent. "
-        "Use any report only as a secondary reference. The image decides "
+        "Treat earlier descriptions as fallible. The image decides "
         "framing, visible writing, placement, contact and attachment. ",
         "A tag establishes only what it explicitly states. Theme and role "
         "labels describe context. Never turn them into objects, locations or "
@@ -365,8 +380,7 @@ def build_caption_prompts(
         "Overlap alone does not establish contact. Describe container contents "
         "only when visible inside. If a connection is hidden or unclear, "
         "describe the objects separately and omit the uncertain relationship. ",
-        "Use specific verbs and name the actor, action and target. Trace "
-        "each hand to its wrist and arm before assigning it. If only a hand "
+        "Use specific verbs and name the actor, action and target. If only a hand "
         "is visible and its owner is unclear, describe the hand by position. "
         "Distinguish holding an object near someone from putting it on them. "
         "Follow straps, cords and chains to their visible endpoints. "
@@ -378,7 +392,8 @@ def build_caption_prompts(
         "instead of listing keywords. Keep each attribute attached to the "
         "correct subject and describe spatial and physical relationships clearly. ",
         "Do not use semicolons, except when quoting text visible in the image. ",
-        "Add 'young' only when age is clearly supported. ",
+        "Describe visible expressions through gaze, eyelids, brows and mouth. "
+        "Omit guesses about feelings, age, intent or what happens next. ",
         "State scene facts directly. Do not refer to the tags, metadata, "
         "character references, Torii report, instructions, or source priorities "
         "in the caption. Do not begin with 'The image' or 'This image'. ",
@@ -405,11 +420,10 @@ def build_caption_prompts(
     if multiple:
         common_rules.append(
             "First silently map each person by position and distinctive features. "
-            "Keep clothing, markings and actions with their owner. A tag for "
-            "one subject need not apply to everyone. Name both participants "
-            "when a pronoun could reverse who is doing what. Trace body "
-            "contours behind crossing limbs. Assign each sleeve to its arm "
-            "and each torso detail to the torso it is drawn on. A named "
+            "Follow each limb back to its shoulder or hip across overlaps. "
+            "Check the skin on both sides of each cuff or band. Assign clothing "
+            "and markings only to the body they visibly follow. Require separate "
+            "evidence before saying both people share a feature. A named "
             "subject may share the scene with an unnamed or cropped person. "
         )
 
@@ -470,9 +484,11 @@ def build_caption_prompts(
         )
     )
     short_rules.append(
-        "Use the long caption as evidence, never as text to copy. Start "
-        "with the main subject and action. Preserve the central contact and "
-        "anatomical details, with the right subjects. Omit secondary clothing "
+        "Condense the long caption in fresh words. Keep the same actor, "
+        "recipient and hand type for each contact unless the image clearly "
+        "contradicts them. Omit an uncertain contact. Open with the named "
+        "subject if known, the pose and the main action. Keep defining "
+        "anatomical details with their owner. Omit secondary clothing "
         "details, minor props, lighting and peripheral writing. Include only "
         "text essential to understanding the scene. Drop secondary details "
         "before shortening the main action. Use complete sentences. "
@@ -483,10 +499,11 @@ def build_caption_prompts(
         "paragraphs. Include all supported details useful for reconstructing "
         "the subjects and composition. Let scene complexity determine length; "
         "do not compress the description into a summary. ",
-        "Begin with the main subjects, central action or pose, camera angle, "
-        "and framing. Locate subjects and objects across the frame and in "
-        "depth where relevant. State actions specified by the tags or Torii "
-        "report before secondary clothing, lighting, or background details. ",
+        "Open with the subjects, central action or pose and viewpoint. "
+        "Then move through the scene in spatial order. Describe each "
+        "interaction once, where the participants meet. Use short sentences "
+        "when the acting subject changes. Prioritize distinctive visual details "
+        "over generic descriptions of skin, lighting or background. ",
         "Describe each subject's hair, face, body traits, clothing layers, "
         "accessories, expression, gaze, pose, body orientation, and limb and "
         "hand placement where supported. Keep each subject's details together "
@@ -502,10 +519,9 @@ def build_caption_prompts(
         "subject. Include its relevant colors, shapes, patterns, orientation, "
         "and count. Describe cropped and partly hidden elements only to the "
         "extent supported by the supplied sources. ",
-        "Retain the specific anatomical details, actions, contact, fluids, "
-        "and related objects supplied by the tags and Torii report according "
-        "to the source priorities above. Omit details that are too small or "
-        "ambiguous to identify and are not established by those sources. ",
+        "Retain specific anatomy, actions, contact, fluids and related "
+        "objects established by the tags or clearly visible in the frame. "
+        "A report alone cannot establish a detail. ",
     ]
 
     long_rules.append(
@@ -534,17 +550,30 @@ def build_caption_prompts(
             "clearly form words. Keep the case and position of separate lines. "
         )
     final_check += (
-        "Distinguish garment edges separated by exposed skin. For hanging "
-        "objects, describe where their top ends sit on the figure. Use "
-        "positional wording such as 'along' or 'beside' instead of claiming "
-        "attachment unless a fastening is clearly visible. "
-        "Before answering, silently compare the draft with the image. Check "
-        "the crop, visible writing, counts and what holds or contains each "
-        "object. Correct discrepancies and remove guesses. End with the last "
-        "visible detail. Do not conclude with the overall composition, mood, "
-        "symbolism, artistic style or what the scene emphasizes. Never "
-        "state a content rating or end with a sentence starting 'The overall'. "
+        "Before answering, silently compare the draft with the image. "
+        "Verify each contact, fastening, count and quotation. Remove guesses, "
+        "claims about absent features and repeated actions. Use active verbs "
+        "instead of naming an action after describing it. Capitalize sentences "
+        "and names consistently. End on a concrete visible detail. Delete "
+        "any final sentence that only labels or summarizes the scene. "
+        "Omit content ratings, commentary about mood or emphasis, and "
+        "statements about what the scene depicts. "
     )
+    if count:
+        final_check += "Two main subjects. " if count == 2 else "One main subject. "
+        if len(character_names) > count:
+            final_check += (
+                "There are more labels than people. Use titles as descriptions "
+                "of existing subjects only. Never add a bystander. "
+            )
+    if multiple and "au ra" in raw_tags_set:
+        for name, description in character_descriptions:
+            if re.search(r"\bau ra\b", description, re.I):
+                final_check += (
+                    f"Match {name} to the Au Ra using the visible scales, "
+                    "horns and dragon tail together. Check this identification "
+                    "before assigning either person's actions. "
+                )
     if multiple and character_names:
         final_check += (
             "Introduce each named subject by name on first mention. "

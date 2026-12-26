@@ -387,6 +387,24 @@ def build_detail_check(tags: set[str], multiple: bool) -> str:
             "Include every listed term in natural prose, even in a short summary. "
             "Keep these structures distinct. Do not invent visibility or contact. "
         )
+    if tags.intersection({"from behind", "looking back", "upside-down", "top-down bottom-up"}):
+        rules.append(
+            "Separate camera direction, torso orientation and gaze. Locate "
+            "the head and hips in the frame before describing the pose. "
+            "A turned head does not establish which side of the torso faces "
+            "the viewer. For rotated poses, use frame landmarks for position. "
+        )
+    if "breast press" in tags:
+        rules.append(
+            "Breast press describes compression. Identify the visible source "
+            "of pressure before attributing it to a hand. A nearby hand "
+            "alone does not establish a second grab. "
+        )
+    if "peeing" in tags:
+        rules.append(
+            "Describe the visible path of the urine with a verb such as "
+            "flows, drips or sprays. Mention the action only once. "
+        )
     if "clitoris leash" in tags:
         rules.append(
             "The clitoris leash attaches to the clitoris. State this connection "
@@ -402,22 +420,18 @@ def build_detail_check(tags: set[str], multiple: bool) -> str:
             "recipient for each. Omit left or right "
             "unless the anatomical side is clear. "
         )
-        if not tags.isdisjoint(RELATIONAL_CAPTION_TERMS):
-            rules.append(
-                "Account for each distinct contact once. A broad tag such as "
-                "groping can describe the same contact as a specific grab. "
-            )
         if "paw gloves" in tags:
             rules.append(
                 "Identify who wears the paw gloves. Count the visible paws, "
-                "including idle paws in the foreground. A paw resting away "
-                "from a contact cannot also be the hand making that contact. "
+                "including idle paws in the foreground. Distinguish paw-shaped "
+                "feet by following the ankles. For each grab, inspect the "
+                "fingers indenting the skin. Are those fingertips bare or "
+                "fur-covered? A paw overlapping the area may be resting nearby. "
                 "In a duo with one person wearing two solid mittens, group "
                 "both bare hands under the other person's name. Describe "
                 "what that person does with one hand and with the other "
                 "in the same sentence, then describe the paws separately. "
-                "Use the fingers actually touching each surface to decide "
-                "ownership, even when the wrist is hidden. "
+                "Keep each person to two hands. "
             )
     return "".join(rules)
 
@@ -502,6 +516,16 @@ def build_terminology_section(raw_tags: list[str]) -> str:
     """Return terminology anchors for important ground-truth act tags."""
     terms = required_caption_terms(raw_tags)
     normalized_tags = {normalize_tag(tag) for tag in raw_tags}
+    if "peeing" in normalized_tags:
+        terms = [term for term in terms if term != "peeing"]
+    # More specific tags already describe these concepts. Retain the source
+    # tags but avoid asking the model for an additional literal phrase.
+    if normalized_tags.intersection({"mosaic censoring", "bar censor"}):
+        terms = [term for term in terms if term != "censored"]
+    if normalized_tags.intersection({"butt plug", "anal object insertion", "vaginal object insertion"}):
+        terms = [term for term in terms if term != "object insertion"]
+    if any(tag.startswith("grabbing ") for tag in normalized_tags):
+        terms = [term for term in terms if term != "groping"]
     relational_terms = [
         (tag, *RELATIONAL_CAPTION_TERMS[tag])
         for tag in dict.fromkeys(normalize_tag(tag) for tag in raw_tags)
@@ -522,13 +546,13 @@ def build_terminology_section(raw_tags: list[str]) -> str:
 
     if {"sex", "vaginal"} <= normalized_tags:
         fact_rules.append(
-            "Write vaginal sex as a definite visible fact. If a penis is "
-            "involved, state that the penis is inserted into the pussy."
+            "Describe vaginal sex directly. Distinguish the tagged act "
+            "from the anatomy actually visible in the frame."
         )
     if {"sex", "anal"} <= normalized_tags:
         fact_rules.append(
-            "Write anal sex as a definite visible fact. If a penis is involved, "
-            "state that the penis is inserted into the anus."
+            "Describe anal sex directly. Distinguish the tagged act "
+            "from the anatomy actually visible in the frame."
         )
     if "sex from behind" in normalized_tags:
         fact_rules.append(
@@ -540,10 +564,10 @@ def build_terminology_section(raw_tags: list[str]) -> str:
             "State paizuri as a definite act involving a penis between breasts; "
             "do not reduce it to breast stimulation."
         )
-    if "mosaic censoring" in normalized_tags:
+    if normalized_tags.intersection({"censored", "mosaic censoring", "bar censor"}):
         fact_rules.append(
-            "Name mosaic censoring directly. Describe the affected anatomy as "
-            "pixelated rather than merely partly visible or obscured."
+            "Mention each censored area once, using the specific method if known. "
+            "Identify what the mask covers without describing hidden details as visible."
         )
 
     fact_section = ""
@@ -558,13 +582,11 @@ def build_terminology_section(raw_tags: list[str]) -> str:
     if terms:
         exact_section = (
             "# Required terminology\n"
-            "The phrases below come from the supplied tags. "
-            "Include each concept when describing the relevant subject or "
-            "action, and preserve the listed phrase when it fits naturally. "
-            "Minor grammatical inflection is allowed when needed for fluent "
-            "prose. Never present these phrases as a list or force them into "
-            "an unrelated sentence. Do not replace a precise sexual or "
-            "anatomical concept with a euphemism or broader term.\n"
+            "Keep the precise meaning of the terms below in natural prose. "
+            "Use verbs for actions and possessives for body parts. Combine "
+            "broad and specific tags for the same event into one description. "
+            "Never add a second action or a summary sentence just to include "
+            "a tag verbatim. Keep anatomical terms precise.\n"
             "<important_terminology_anchors>\n"
             + "\n".join(terms)
             + "\n</important_terminology_anchors>\n"
