@@ -4,6 +4,30 @@ Matching ground-truth tags must appear verbatim in the caption so tag and
 natural-language training use the same wording.
 """
 
+import re
+
+
+NO_SKIN_SHINE = (
+    "Exception to the missing-tag rule: omit any shine, sheen, gloss, or glistening "
+    "on skin, even if suggested by the image, Torii report, or long caption. "
+    "Keep reflections on hair, clothing, and other objects distinct from skin. "
+)
+
+_SHINE = r"(?:shiny|shining|glossy|glisten(?:s|ing|ed)?|glister(?:s|ing|ed)?|lustrous|gleaming|shimmering)"
+_SKIN = r"skin\b(?![- ]tight\b)"
+_SKIN_SHINE = re.compile(
+    rf"\b(?:{_SHINE}(?:[,\s]+(?:and|pale|smooth|soft|bare|exposed|tan|tanned|fair|dark|light|white|pink|wet))*[ -]+{_SKIN}"
+    rf"|{_SKIN}\s+(?:(?:is|looks|appears|seems|was|that|slightly|very|wet|visibly)\s+)*(?:{_SHINE}|shines|gleams|shimmers)\b"
+    rf"|{_SKIN}\s+(?:has|with|shows|carries)\s+(?:(?:a|an|slight|faint|subtle|glossy|oily|wet)\s+)*(?:sheen|shine|gloss)\b"
+    rf"|(?:sheen|shine|gloss)\s+(?:on|across|over|of)\s+(?:(?:her|his|their|the|bare|exposed)\s+)*{_SKIN})",
+    re.IGNORECASE,
+)
+
+
+def unsupported_skin_shine(text, prompt):
+    return NO_SKIN_SHINE in prompt and bool(_SKIN_SHINE.search(text))
+
+
 # Source: https://danbooru.donmai.us/wiki_pages/tag_group%3Asex_acts
 # Source revision checked: 2026-07-27. Broad appearance and identity labels
 # from the page are intentionally excluded; this list covers acts and act states.

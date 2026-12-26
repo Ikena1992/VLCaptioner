@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from file_io import file_hash, atomic_write_text
+from caption_terminology import unsupported_skin_shine
+from file_io import file_hash, atomic_write_text, read_optional_bytes, rollback_sidecar
 from dataset_files import IMAGE_EXTENSIONS as SUPPORTED_EXTENSIONS, companion_paths, read_image_metadata, read_optional_text
 
 from runtime_config import load_bool, pipeline_images
@@ -58,11 +59,13 @@ class LazyModelClient:
         return self.client.chat(model, *args, **kwargs)
 
 
-def validate_caption(text, kind, payload=None):
+def validate_caption(text, kind, payload=None, *, prompt=""):
     normalized = normalize_caption_output(text)
     issues = caption_text_issues(normalized, f".{kind}")
     if not normalized:
         issues = [f"{kind.capitalize()} caption was empty after normalization"]
+    if unsupported_skin_shine(normalized, prompt):
+        issues.append("Omit skin shine because the shiny_skin tag is absent")
     if payload and payload.get("done_reason") == "length":
         issues.append(f".{kind} response truncated at the token limit")
     if issues:
@@ -195,7 +198,7 @@ def save_cached_caption(image_path, caption_kind, model, prompt, caption, cache_
             width, height = ImageOps.exif_transpose(image).size
         caption = validate_json(caption, width, height)
     else:
-        caption = validate_caption(caption, caption_kind)
+        caption = validate_caption(caption, caption_kind, prompt=prompt)
     image_digest = file_hash(image_path)
     database = sqlite3.connect(cache_path)
     try:
@@ -281,29 +284,30 @@ def write_result(image_path, short_text, long_text, artist_names=None, preserve_
     artist_names = artist_names or []
     short_text = add_artist_prefix(short_text, artist_names)
     long_text = add_artist_prefix(long_text, artist_names)
-    atomic_write_text(image_path.with_suffix(".short"), short_text + "\n")
+    short_path = image_path.with_suffix(".short")
+    previous = None if preserve_existing_long else read_optional_bytes(short_path)
+    published = short_text + "\n"
+    atomic_write_text(short_path, published, newline="\n")
     if not preserve_existing_long:
-        atomic_write_text(image_path.with_suffix(".long"), long_text + "\n")
+        try:
+            atomic_write_text(image_path.with_suffix(".long"), long_text + "\n")
+        except BaseException:
+            rollback_sidecar(short_path, published.encode(), previous)
+            raise
 
 
 def discover_images(prompt_builder, parquet_captions, overwrite_caption_cache=False, overwrite_caption_files=False, prepare_tags=None, create_json=False):
-    explanations = prompt_builder.load_character_explanations(prompt_builder.CHARACTER_DB)
-    fallback = prompt_builder.load_wiki_explanations(prompt_builder.WIKI_CACHE_DB)
+    explanations = fallback = None
     prompts = {}
     parquet_cache_prompts = {}
     skipped = {"missing_csv": [], "no_prompt": [], "complete": []}
     images = sorted(
-        IMAGES_DIR.glob("*.*"),
-        key=lambda image: (
-            image.stem.lower() not in parquet_captions,
-            image.name.lower(),
-        ),
+        (path for path in IMAGES_DIR.iterdir() if path.suffix.lower() in SUPPORTED_EXTENSIONS),
+        key=lambda image: (image.stem.lower() not in parquet_captions, image.name.lower()),
     )
     for image in images:
         try:
-            if is_skipped(image):
-                continue
-            if image.suffix.lower() not in SUPPORTED_EXTENSIONS:
+            if not image.is_file() or is_skipped(image):
                 continue
             if not image.with_suffix(".csv").exists():
                 skipped["missing_csv"].append(image.name)
@@ -313,31 +317,33 @@ def discover_images(prompt_builder, parquet_captions, overwrite_caption_cache=Fa
                 not overwrite_caption_files
                 and all(read_optional_text(path) for path in (short_path, long_path))
             )
-            torii_path = image.with_suffix(".toriiOutput")
-            uses_parquet = image.stem.lower() in parquet_captions
-            torii_output = (
-                ""
-                if uses_parquet
-                else torii_path.read_text(encoding="utf-8-sig")
-                if torii_path.exists()
-                else ""
-            )
             if prepare_tags is not None:
                 prepare_tags(image)
-            built = prompt_builder.build_gemma_prompts(image, explanations, fallback, torii_output)
+            uses_parquet = image.stem.lower() in parquet_captions
             needs_json = create_json and (overwrite_caption_cache or not image.with_suffix(".json").exists())
-            if complete and needs_json and not built:
-                prompts[image] = {}
-                complete = False
-            elif built:
-                if uses_parquet:
+        except Exception as error:
+            skip_image(image, error)
+            continue
+
+        # Database failures affect the whole run, not an individual image.
+        if (not complete or uses_parquet) and explanations is None:
+            explanations = prompt_builder.load_character_explanations(prompt_builder.CHARACTER_DB)
+            fallback = prompt_builder.load_wiki_explanations(prompt_builder.WIKI_CACHE_DB)
+        try:
+            if not complete or uses_parquet:
+                torii_output = "" if uses_parquet else read_optional_text(image.with_suffix(".toriiOutput"))
+                built = prompt_builder.build_gemma_prompts(image, explanations, fallback, torii_output)
+                if built and uses_parquet:
                     parquet_cache_prompts[image] = built["long"]
-                if not complete or needs_json:
-                    prompts[image] = built
-                    complete = False
-            elif not complete:
-                skipped["no_prompt"].append(image.name)
-            if complete:
+                if not complete:
+                    if built:
+                        prompts[image] = built
+                    else:
+                        skipped["no_prompt"].append(image.name)
+                    continue
+            if needs_json:
+                prompts[image] = {}  # JSON refinement reads the existing long caption.
+            else:
                 skipped["complete"].append(image.name)
         except Exception as error:
             skip_image(image, error)
@@ -484,7 +490,7 @@ def generate_caption(
         cached = get_cached_caption(image_path, kind, model, prompt, cache_path)
     if cached:
         try:
-            text = validate_caption(cached, kind)
+            text = validate_caption(cached, kind, prompt=prompt)
             tqdm.write(f"Cache hit: {image_path.with_suffix('.' + kind).name}")
             return text
         except CaptionReviewError:
@@ -516,7 +522,7 @@ def generate_caption(
         try:
             text, payload = refiner_request(client, model, request_prompt, image_path,
                                            request_options, thinking=thinking)
-            text = validate_caption(text, kind, payload)
+            text = validate_caption(text, kind, payload, prompt=prompt)
             break
         except CaptionReviewError as error:
             if attempt:
@@ -569,7 +575,7 @@ def process_image(
         parquet_text = parquet_captions.get(image_path.stem.lower())
         if parquet_text:
             try:
-                long_text = validate_caption(parquet_text, "long")
+                long_text = validate_caption(parquet_text, "long", prompt=prompts.get(image_path, {}).get("long", ""))
             except CaptionReviewError as error:
                 tqdm.write(f"Ignoring invalid Parquet caption for {image_path.name}: {error}")
     if not long_text:

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from caption_characters import filter_character_exclusions
 from file_io import atomic_write_text
+from dataset_files import normalize_columns
 
 from runtime_config import pipeline_images
 
@@ -68,6 +69,7 @@ OUTPUT_EXTENSION = ".tag"
 
 EXCLUDED_OUTPUT_TAGS = {
     "very aesthetic", "aesthetic", "displeasing", "very displeasing",
+    "absurdly detailed composition",
 }
 
 # Artist config
@@ -155,11 +157,6 @@ COUNT_TAGS = {
 
 
 # ---------------- TAG HELPERS ----------------
-def normalize_header(name: str) -> str:
-    """Normalize CSV header names for case-insensitive lookup."""
-    return " ".join(str(name).strip().lower().replace("_", " ").split())
-
-
 def normalize_tag(tag: str) -> str:
     """Normalize one tag for output: underscores to spaces, trim extra whitespace."""
     return " ".join(str(tag).replace("_", " ").strip().split())
@@ -178,33 +175,6 @@ def split_csv_tags(value: str) -> list[str]:
             tags.append(tag)
 
     return tags
-
-
-def split_csv_or_single_tag(value: str) -> list[str]:
-    """
-    Split CSV-created tag fields.
-
-    Important:
-    If there is no comma, treat the whole value as ONE tag.
-
-    This preserves tags like:
-      sousou no frieren
-      fate grand order
-      to aru majutsu no index
-      frieren
-      ringsel
-    """
-    if not value:
-        return []
-
-    text = str(value).strip()
-    if not text:
-        return []
-
-    if "," in text:
-        return split_csv_tags(text)
-
-    return [normalize_tag(text)]
 
 
 def split_meta_tags(value: str) -> list[str]:
@@ -234,19 +204,13 @@ def split_meta_tags(value: str) -> list[str]:
     # Raw Danbooru-style multi-tag fallback.
     # Example: "watercolor_(medium) traditional_media"
     if "_" in text and " " in text:
-        return [
-            normalize_tag(part)
-            for part in text.split()
-            if normalize_tag(part)
-        ]
+        return split_csv_tags(",".join(text.split()))
 
-    # Single CSV-style tag.
-    # Example: "watercolor (medium)" or "traditional media"
-    return [normalize_tag(text)]
+    return split_csv_tags(text)
 
 
-def dedupe_preserve_order(tags: Iterable[str]) -> list[str]:
-    """Remove duplicates while preserving first occurrence and order."""
+def finalize_tags(tags: Iterable[str]) -> list[str]:
+    """Exclude unwanted tags and preserve the first spelling of each remaining tag."""
     out: list[str] = []
     seen: set[str] = set()
 
@@ -256,27 +220,11 @@ def dedupe_preserve_order(tags: Iterable[str]) -> list[str]:
             continue
 
         key = tag.lower()
-        if key not in seen:
+        if key not in EXCLUDED_OUTPUT_TAGS and key not in seen:
             out.append(tag)
             seen.add(key)
 
     return out
-
-
-def get_column(row: dict[str, str], *names: str) -> str:
-    """Read a CSV value using normalized/case-insensitive header aliases."""
-    normalized_row = {
-        normalize_header(k): v
-        for k, v in row.items()
-        if k is not None
-    }
-
-    for name in names:
-        value = normalized_row.get(normalize_header(name))
-        if value is not None:
-            return str(value).strip()
-
-    return ""
 
 
 def get_period_tag(created_at: str) -> str:
@@ -325,14 +273,7 @@ def get_rating_tags(rating: str) -> list[str]:
 
 def get_meta_tags_for_output(meta_value: str) -> list[str]:
     """Whitelist useful traditional-media / medium-related meta tags only."""
-    out: list[str] = []
-
-    for tag in split_meta_tags(meta_value):
-        tag = normalize_tag(tag)
-        if tag.lower() in ALLOWED_META_TXT_TAGS:
-            out.append(tag)
-
-    return out
+    return [tag for tag in split_meta_tags(meta_value) if tag.lower() in ALLOWED_META_TXT_TAGS]
 
 
 def split_count_tags_from_general(general_tags: Iterable[str]) -> tuple[list[str], list[str]]:
@@ -400,61 +341,59 @@ def build_tag_list(
     add_copyright_tags: bool = False,
 ) -> list[str]:
     """Build the final ordered tag list from one CSV row."""
-    # [quality tag]
-    quality_tag = get_column(row, "quality tag", "quality")
+    return _build_from_fields(normalize_columns(row), cleaned_general_tags, rng,
+                              add_year_tag, add_copyright_tags)
+
+
+def _build_from_fields(
+    fields: dict[str, str],
+    cleaned_general_tags: list[str],
+    rng: random.Random,
+    add_year_tag: bool,
+    add_copyright_tags: bool,
+) -> list[str]:
+    rating = fields.get("rating", "")
+    created_at = fields.get("created at", "")
+    quality_tag = fields.get("quality tag") or fields.get("quality", "")
     if DERIVE_QUALITY_FROM_SCORE_IF_MISSING:
-        quality_tag = get_quality_tag(get_column(row, "score"), get_column(row, "rating")) or quality_tag
+        quality_tag = get_quality_tag(fields.get("score", ""), rating) or quality_tag
     quality_tags = [normalize_quality_tag(quality_tag)] if quality_tag else []
 
-    # [metatags]
     meta_tags = get_meta_tags_for_output(
-        get_column(row, "meta", "metatags", "meta tags")
+        fields.get("meta") or fields.get("metatags") or fields.get("meta tags", "")
     )
-
-    # [Period]
-    period_tag = get_column(row, "period")
+    period_tag = fields.get("period")
     if not period_tag and DERIVE_PERIOD_FROM_CREATED_AT_IF_MISSING:
-        period_tag = get_period_tag(get_column(row, "created_at", "created at"))
+        period_tag = get_period_tag(created_at)
     period_tags = [normalize_tag(period_tag)] if period_tag else []
 
-    year_tag = (get_column(row, "year tag") or get_year_tag(get_column(row, "created_at", "created at"))) if add_year_tag else ""
+    year_tag = ""
+    if add_year_tag:
+        year_tag = fields.get("year tag") or get_year_tag(created_at)
 
-    # [safety tags]
-    rating = get_column(row, "rating")
-    safety_tags = get_rating_tags(rating)
-
-    if not safety_tags:
-        safety_tags = split_csv_tags(get_column(row, "safety tags", "safety"))
+    safety_tags = get_rating_tags(rating) or split_csv_tags(
+        fields.get("safety tags") or fields.get("safety", "")
+    )
 
     # [1girl/1boy/1other etc] + [general tags]
     count_tags, general_tags = split_count_tags_from_general(cleaned_general_tags)
 
     # Randomize only final general tags.
     if RANDOMIZE_GENERAL_TAGS:
-        general_tags = list(general_tags)
         rng.shuffle(general_tags)
 
-    # [characters]
-    character_tags = split_csv_or_single_tag(
-        get_column(row, "characters", "character")
-    )
-
-    # [Copyright]
-    copyright_tags = (
-        split_csv_or_single_tag(get_column(row, "copyright", "copyrights", "copytags"))
-        if add_copyright_tags else []
-    )
-
-    # [@artists]
-    raw_artist_tags = split_csv_or_single_tag(
-        get_column(row, "artists", "artist")
-    )
-    artist_tags = prefix_artist_tags(raw_artist_tags)
+    character_tags = split_csv_tags(fields.get("characters", ""))
+    copyright_tags = []
+    if add_copyright_tags:
+        copyright_tags = split_csv_tags(
+            fields.get("copyright", "")
+        )
+    artist_tags = prefix_artist_tags(split_csv_tags(fields.get("artists", "")))
 
     # Final order:
     # [quality tag], [metatags], [Period], [safety tags],
     # [1girl/1boy/1other etc], [characters], [Copyright], [@artists], [general tags]
-    ordered_tags = dedupe_preserve_order(
+    return finalize_tags(
         [
             *quality_tags,
             *meta_tags,
@@ -468,7 +407,6 @@ def build_tag_list(
             *general_tags,
         ]
     )
-    return [tag for tag in ordered_tags if tag.casefold() not in EXCLUDED_OUTPUT_TAGS]
 
 
 def process_csv(
@@ -492,7 +430,8 @@ def process_csv(
         print(f"SKIP unreadable/empty CSV: {csv_path.name}")
         return False
 
-    general_value = get_column(row, "general", "general tags")
+    fields = normalize_columns(row)
+    general_value = fields.get("general") or fields.get("general tags", "")
     clean_tags, conditional_hits = clean_general_tags_with_debug(general_value)
     write_conditional_log(csv_path, conditional_hits)
     clean_tags = apply_tag_dropout(
@@ -503,8 +442,8 @@ def process_csv(
         protected_tags=dropout_protected_tags,
     )
 
-    final_tags = build_tag_list(
-        row, clean_tags, rng,
+    final_tags = _build_from_fields(
+        fields, clean_tags, rng,
         add_year_tag=add_year_tag,
         add_copyright_tags=add_copyright_tags,
     )

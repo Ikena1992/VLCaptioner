@@ -82,4 +82,25 @@ def atomic_write_text(destination, text, **options):
 def atomic_write_json(destination, value, *, ensure_ascii=True, indent=None,
                       trailing_newline=False, **options):
     text = json.dumps(value, ensure_ascii=ensure_ascii, indent=indent)
-    atomic_write_text(destination, text + ('\n' if trailing_newline else ''), **options)
+    text += ('\n' if trailing_newline else '')
+    atomic_write_text(destination, text, **options)
+    return text
+
+
+def read_optional_bytes(path):
+    """Distinguish a missing sidecar from an existing empty file."""
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def rollback_sidecar(path, published, previous):
+    """Undo a failed bundle write without discarding a subsequent edit."""
+    if read_optional_bytes(path) != published:
+        return
+    if previous is None:
+        path.unlink(missing_ok=True)
+    else:
+        with atomic_output(path, mode="wb") as stream:
+            stream.write(previous)

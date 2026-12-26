@@ -20,11 +20,35 @@ def is_image(path):
     return Path(path).suffix.lower() in IMAGE_EXTENSIONS
 
 
+def normalize_header(name: str) -> str:
+    """Normalize CSV header names for case-insensitive lookup."""
+    return " ".join(str(name).strip().lower().replace("_", " ").split())
+
+
+def normalize_columns(row: dict[str, str]) -> dict[str, str]:
+    """Keep nonempty fields so blank columns do not mask populated aliases."""
+    fields = {
+        normalize_header(key): str(value).strip()
+        for key, value in row.items()
+        if key is not None and value is not None and str(value).strip()
+    }
+
+    for primary, aliases in (
+        ("characters", ("character",)),
+        ("artists", ("artist",)),
+        ("copyright", ("copyrights", "copytags")),
+    ):
+        for alias in aliases:
+            if primary not in fields and alias in fields:
+                fields[primary] = fields[alias]
+    return fields
+
+
 def read_image_metadata(image_path):
     """Read the first row of an image's metadata sidecar, if present."""
     try:
         with image_path.with_suffix('.csv').open(encoding='utf-8-sig', newline='') as source:
-            return next(csv.DictReader(source), {})
+            return normalize_columns(next(csv.DictReader(source), {}))
     except FileNotFoundError:
         return {}
 

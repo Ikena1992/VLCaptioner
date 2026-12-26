@@ -7,7 +7,7 @@ import sqlite3
 import re
 from collections import Counter
 from tqdm import tqdm  # pip install tqdm
-from caption_terminology import build_terminology_section
+from caption_terminology import NO_SKIN_SHINE, build_terminology_section
 from cache_seed import ensure_runtime_cache
 from caption_characters import clean_explanation, display_character_name, normalize_character_key, select_character_tags
 from torii_output import sanitize_torii_output
@@ -396,6 +396,9 @@ def build_caption_prompts(
         "include headings, bullet lists, Markdown, explanations, notes, or "
         "quotation marks around the whole caption. ",
     ]
+
+    if "shiny skin" not in raw_tags_set:
+        common_rules.append(NO_SKIN_SHINE)
 
     if has_multi or len(character_names) > 1:
         common_rules.append(

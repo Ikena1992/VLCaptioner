@@ -1,5 +1,5 @@
 """Original-image downloading, independent of the GUI and captioning pipeline."""
-from file_io import publish_file
+from file_io import publish_file, read_optional_bytes, rollback_sidecar
 from dataset_files import IMAGE_FILE_TYPES as IMAGE_EXTENSIONS
 from dataclasses import dataclass
 import hashlib
@@ -214,33 +214,26 @@ class ImageAlreadyExists(FileExistsError):
 
 def publish_bundle(temporary, target, staging):
     """Commit prepared sidecars, publish the image last, and roll back on failure."""
-    originals = {}
     changed = []
     try:
         for extension in ("txt", "csv"):
             destination = target.with_suffix("." + extension)
             prepared = staging / destination.name
-            originals[destination] = destination.read_bytes() if destination.exists() else None
             # Preserve tag files edited while the download was in progress.
             snapshot = staging / (destination.name + ".original")
-            previous = snapshot.read_bytes() if snapshot.exists() else None
-            if originals[destination] != previous:
+            previous = read_optional_bytes(snapshot)
+            published = prepared.read_bytes()
+            if published == previous or read_optional_bytes(destination) != previous:
                 continue
             publish_file(prepared, destination)
-            changed.append(destination)
+            changed.append((destination, published, previous))
         try:
             publish_file(temporary, target, overwrite=False)
         except FileExistsError as error:
             raise ImageAlreadyExists(target) from error
-    except (OSError, ValueError):
-        for destination in reversed(changed):
-            original = originals[destination]
-            if original is None:
-                destination.unlink(missing_ok=True)
-            else:
-                restore = staging / (destination.name + ".restore")
-                restore.write_bytes(original)
-                publish_file(restore, destination)
+    except BaseException:
+        for destination, published, previous in reversed(changed):
+            rollback_sidecar(destination, published, previous)
         raise
 
 

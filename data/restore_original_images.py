@@ -19,7 +19,7 @@ from gelbooru_client import gelbooru_get, records
 from file_io import atomic_path, file_hash
 from runtime_config import PROJECT_DIR
 from cache_seed import ensure_runtime_cache
-from webp_conversion import save_webp
+from webp_conversion import MAX_EDGE, prepare_webp, save_webp, verify_webp
 
 
 class NoUpgrade(Exception):
@@ -124,7 +124,7 @@ def main():
         parser.error('Dataset folder does not exist')
     sources = ['danbooru', 'gelbooru'] if args.source == 'both' else [args.source]
     errors = 0
-    for path in list(args.folder.rglob('*')):
+    for path in args.folder.rglob('*'):
         if not path.is_file() or path.suffix.lower() != '.webp' or not MD5.fullmatch(path.stem):
             continue
         try:
@@ -134,18 +134,21 @@ def main():
             expected = path.stem.lower()
             if file_hash(path, 'md5') == expected:
                 continue
-            print(f'Check original: {path}')
-            post = lookup(expected, sources)
-            if not post:
-                print('  Original unavailable on selected sources.')
-                continue
-            old = file_hash(path)
+            # Capture the version being checked before any network request.
+            old = file_hash(path) if args.apply else None
             with Image.open(path) as image:
                 if getattr(image, 'is_animated', False):
                     print('  Animated local image skipped to preserve frames.')
                     continue
                 image = ImageOps.exif_transpose(image)
                 width, height = image.size
+            if max(width, height) > MAX_EDGE or min(width, height) == MAX_EDGE:
+                continue
+            print(f'Check original: {path}')
+            post = lookup(expected, sources)
+            if not post:
+                print('  Original unavailable on selected sources.')
+                continue
             try:
                 remote_width = int(post.get('image_width') or post.get('width') or 0)
                 remote_height = int(post.get('image_height') or post.get('height') or 0)
@@ -154,7 +157,7 @@ def main():
                 # from the downloaded original if a site's fields are malformed.
                 remote_width = remote_height = 0
             if remote_width > 0 and remote_height > 0:
-                scale = min(1, 3000 / max(remote_width, remote_height))
+                scale = min(1, MAX_EDGE / max(remote_width, remote_height))
                 # Metadata can describe dimensions before EXIF rotation. Compare
                 # long/short edges here; decoded oriented dimensions win below.
                 remote_edges = sorted((remote_width * scale, remote_height * scale))
@@ -165,34 +168,25 @@ def main():
             if not args.apply:
                 print('  Would download and check for a larger converted image.')
                 continue
+            if path.is_symlink() or file_hash(path) != old:
+                raise RuntimeError('Dataset image changed during lookup; stop captioning first')
             with atomic_path(target) as temporary:
                 download_original(post, expected, sources, temporary)
                 source_size = temporary.stat().st_size
-                with Image.open(temporary) as image:
-                    source_extension = '.jpg' if image.format == 'JPEG' else ''
-                    if getattr(image, 'is_animated', False):
-                        raise NoUpgrade('Animated original skipped to preserve frames')
-                    image = ImageOps.exif_transpose(image)
-                    image.thumbnail((3000, 3000), Image.Resampling.LANCZOS)
-                    if image.width < width or image.height < height or image.size == (width, height):
-                        raise NoUpgrade('Original is not larger after conversion; keeping local image')
-                    if image.mode in ('RGBA', 'LA') or (image.mode == 'P' and 'transparency' in image.info):
-                        rgba = image.convert('RGBA')
-                        background = Image.new('RGBA', rgba.size, 'white')
-                        background.alpha_composite(rgba)
-                        image = background.convert('RGB')
-                    else:
-                        image = image.convert('RGB')
-                    # Encode before hashing: caption caches refer to the final bytes.
-                    save_webp(image, temporary, source_extension, source_size)
-                with Image.open(temporary) as image:
-                    if image.format != 'WEBP':
-                        raise ValueError('Expected WebP output')
-                    image.verify()
-                if file_hash(path) != old:
+                with Image.open(temporary) as source:
+                    source_extension = '.jpg' if source.format == 'JPEG' else ''
+                    if getattr(source, 'n_frames', 1) != 1:
+                        raise NoUpgrade('Multi-frame original skipped to preserve frames')
+                    image = prepare_webp(source)
+                if image.width < width or image.height < height or image.size == (width, height):
+                    raise NoUpgrade('Original is not larger after conversion; keeping local image')
+                # Close the downloaded source before reusing its temporary path.
+                save_webp(image, temporary, source_extension, source_size)
+                verify_webp(temporary, image.size)
+                if path.is_symlink() or file_hash(path) != old:
                     raise RuntimeError('Dataset image changed during download; stop captioning first')
                 copy_caption_cache(old, file_hash(temporary), PROJECT_DIR / 'data' / 'caches')
-                if file_hash(path) != old:
+                if path.is_symlink() or file_hash(path) != old:
                     raise RuntimeError('Dataset image changed during cache migration')
             print('  Replaced; caption caches preserved.')
         except NoUpgrade as exc:

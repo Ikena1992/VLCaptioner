@@ -210,7 +210,9 @@ class DownloaderGUI:
         self.apply_theme()
         ttk.Label(frame, text="Searches and settings are remembered. Downloads start only when you click Start downloads.",
                   bootstyle="secondary", wraplength=900).pack(anchor="w", pady=(4, 0))
+        self._disk_settings = None
         self.restore_settings()
+        self._saved_state = self._settings_state()
         self.update_batch_controls()
         if self.rows:
             self.table.selection_set(next(iter(self.rows)))
@@ -462,9 +464,19 @@ class DownloaderGUI:
         self.log.configure(background=colors.inputbg, foreground=colors.inputfg,
                            insertbackground=colors.inputfg)
 
+    def _settings_bytes(self):
+        try:
+            return self.settings_file.read_bytes()
+        except FileNotFoundError:
+            return None
+
     def restore_settings(self):
         try:
-            settings = json.loads(self.settings_file.read_text(encoding="utf-8"))
+            self._disk_settings = self._settings_bytes()
+            if self._disk_settings is None:
+                self.add_row()
+                return
+            settings = json.loads(self._disk_settings)
             if not isinstance(settings, dict) or not isinstance(settings.get("auto_caption", False), bool):
                 raise ValueError()
             rows = settings["rows"]
@@ -475,10 +487,8 @@ class DownloaderGUI:
                 if (not isinstance(row, dict) or row.get("source") not in ("Danbooru", "Gelbooru")
                         or not isinstance(row.get("tags"), str)):
                     raise ValueError()
-        except FileNotFoundError:
-            self.add_row()
-            return
         except (OSError, ValueError, KeyError, TypeError):
+            self._disk_settings = None
             self.add_row()
             self.status.set("Saved settings unavailable; using defaults")
             return
@@ -507,15 +517,46 @@ class DownloaderGUI:
             if isinstance(saved_status, str):
                 self.set_row_status(identifier, 'Interrupted' if saved_status.startswith('Running') else saved_status)
 
+    def _settings_state(self):
+        return {
+            "auto_caption": self.auto_caption.get(),
+            "batch_size": self.batch_size.get(),
+            "blacklist_separator": "spaces",
+            "blacklist": self.blacklist.get(),
+            "rows": [row.copy() for row in self.rows.values()],
+            "character_discovery": {key: value.get() for key, value in self.character_fields.items()},
+        }
+
     def save_settings(self):
-        settings = {"auto_caption": self.auto_caption.get(), "batch_size": self.batch_size.get(), "blacklist_separator": "spaces", "blacklist": self.blacklist.get(), "rows": list(self.rows.values())}
-        settings['character_discovery'] = {key: value.get() for key, value in self.character_fields.items()}
+        settings = self._settings_state()
         try:
-            self.settings_file.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_json(self.settings_file, settings, ensure_ascii=False, indent=2,
-                              trailing_newline=True, prefix=".downloader-settings-")
+            current = self._settings_bytes()
+            if current != self._disk_settings:
+                if self.closing and settings == self._saved_state:
+                    return True  # An idle window must not undo an external queue edit.
+                if not messagebox.askyesno(
+                    "Image downloader",
+                    "The saved queue changed outside this window or could not be loaded. "
+                    "Replace it with this window's searches and settings?",
+                    parent=self.root, default="no",
+                ):
+                    return False
+            lock = caption_queue.file_lock(self.settings_file.with_suffix(".lock"))
+            if lock is None:
+                self.status.set("Another window is saving settings. Try again.")
+                return False
+            with lock:
+                if current != self._settings_bytes():
+                    self.status.set("Settings changed during save. Try again.")
+                    return False
+                written = atomic_write_json(
+                    self.settings_file, settings, ensure_ascii=False, indent=2,
+                    trailing_newline=True, newline="\n", prefix=".downloader-settings-",
+                )
+            self._saved_state = settings
+            self._disk_settings = written.encode()
             return True
-        except OSError:
+        except (OSError, UnicodeError):
             messagebox.showwarning("Image downloader", "Could not save downloader settings. Check folder permissions.", parent=self.root)
             return False
 
@@ -957,7 +998,7 @@ class DownloaderGUI:
                 self.closing = False
                 self.update_action_controls()
                 self.select_row()
-                self.status.set('Settings could not be saved. Fix permissions or disk space, then close again.')
+                self.status.set('Settings were not saved. Your searches are still open.')
                 return
             if self.poll_job is not None:
                 self.root.after_cancel(self.poll_job)

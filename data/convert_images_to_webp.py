@@ -1,22 +1,22 @@
 from dataset_files import CONVERSION_EXTENSIONS as image_extensions
-from webp_conversion import save_webp
+from webp_conversion import prepare_webp, save_webp, verify_webp
 from file_io import atomic_path
 from runtime_config import pipeline_images
 import os
 from image_failures import is_skipped, skip_image
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image
 from tqdm import tqdm
 
 # Folder named 'images' one level above this script
 folder_path = pipeline_images().as_posix()
 folder_path = os.path.abspath(folder_path)
 
-def verify_webp(output_path):
-    """Raise if the published output is missing, truncated, or not WebP."""
-    with Image.open(output_path) as converted:
-        if converted.format != "WEBP":
-            raise ValueError(f"expected WebP output, got {converted.format!r}")
-        converted.verify()
+
+def unchanged(before, path):
+    after = os.stat(path, follow_symlinks=False)
+    return (os.path.samestat(before, after) and before.st_size == after.st_size
+            and before.st_mtime_ns == after.st_mtime_ns)
+
 
 # Get a list of all image files
 image_files = [
@@ -35,7 +35,6 @@ for filename in image_files:
 for filename in tqdm(image_files, desc="Converting images", unit="image"):
     file_path = os.path.join(folder_path, filename)
     source_extension = os.path.splitext(filename)[1].lower()
-    source_size = os.path.getsize(file_path)
     new_filename = os.path.splitext(filename)[0] + ".webp"
     new_file_path = os.path.join(folder_path, new_filename)
 
@@ -44,33 +43,22 @@ for filename in tqdm(image_files, desc="Converting images", unit="image"):
             raise FileExistsError(f"Multiple source images would write {new_filename}; rename them first")
         if os.path.exists(new_file_path):
             raise FileExistsError(f"Output already exists: {new_file_path}; originals were preserved")
-        with Image.open(file_path) as img:
-            img = ImageOps.exif_transpose(img)
-            img.thumbnail((3000, 3000), Image.Resampling.LANCZOS)
+        if os.path.islink(file_path):
+            raise ValueError("Skipping symbolic link")
+        before = os.stat(file_path)
+        with Image.open(file_path) as source:
+            img = prepare_webp(source)
+        with atomic_path(new_file_path, overwrite=False) as temporary:
+            save_webp(img, temporary, source_extension, before.st_size)
+            verify_webp(temporary, img.size)
+            verified = os.stat(temporary)
 
-            # Convert transparency to white background
-            if img.mode in ("RGBA", "LA") or (
-                img.mode == "P" and "transparency" in img.info
-            ):
-                img = img.convert("RGBA")
-
-                white_background = Image.new("RGBA", img.size, (255, 255, 255, 255))
-                white_background.alpha_composite(img)
-
-                img = white_background.convert("RGB")
-            else:
-                img = img.convert("RGB")
-
-            # Save image as WebP
-            with atomic_path(new_file_path, overwrite=False) as temporary:
-                save_webp(img, temporary, source_extension, source_size)
-
-        # Publish atomically. Reopen the file at its final path before removing
-        # the source: a successful save/rename alone does not prove that a
-        # readable converted image remains there.
-        verify_webp(new_file_path)
+        if not unchanged(verified, new_file_path):
+            raise OSError("Published WebP changed; original preserved")
+        if not unchanged(before, file_path):
+            raise OSError("Source changed during conversion; both files were preserved")
         os.remove(file_path)
-    except (UnidentifiedImageError, OSError, ValueError) as error:
+    except (OSError, ValueError, SyntaxError, EOFError, Image.DecompressionBombError) as error:
         # The shared writer removes unfinished temporary files; keep originals
         # for retry if saving, publication, or final verification fails.
         failed_files.append((file_path, str(error)))
@@ -79,7 +67,7 @@ for filename in tqdm(image_files, desc="Converting images", unit="image"):
 
 print(f"Converted {len(image_files) - len(failed_files)} image(s) to WebP.")
 if failed_files:
-    print(f"Skipped {len(failed_files)} unreadable image(s); originals were preserved:")
+    print(f"Skipped {len(failed_files)} image(s); originals were preserved:")
     for file_path, error in failed_files:
         print(f"  {file_path}: {error}")
 print("Done!\n")
