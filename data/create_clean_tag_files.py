@@ -355,8 +355,8 @@ def _build_from_fields(
     rating = fields.get("rating", "")
     created_at = fields.get("created at", "")
     quality_tag = fields.get("quality tag") or fields.get("quality", "")
-    if DERIVE_QUALITY_FROM_SCORE_IF_MISSING:
-        quality_tag = get_quality_tag(fields.get("score", ""), rating) or quality_tag
+    if not quality_tag and DERIVE_QUALITY_FROM_SCORE_IF_MISSING:
+        quality_tag = get_quality_tag(fields.get("score", ""), rating)
     quality_tags = [normalize_quality_tag(quality_tag)] if quality_tag else []
 
     meta_tags = get_meta_tags_for_output(
@@ -418,22 +418,27 @@ def process_csv(
     add_year_tag: bool = False,
     add_copyright_tags: bool = False,
 ) -> bool:
-    """Create one .tag file directly from one .csv."""
-    output_path = csv_path.with_suffix(OUTPUT_EXTENSION)
+    """Standalone CSV input for legacy tools."""
+    row = read_first_csv_row(csv_path)
+    if row is None:
+        print(f"SKIP unreadable/empty CSV: {csv_path.name}")
+        return False
+    return process_metadata(csv_path, normalize_columns(row), rng, dropout_rng,
+                            dropout_protected_tags, report_success, add_year_tag, add_copyright_tags)
+
+
+def process_metadata(source_path, fields, rng, dropout_rng, dropout_protected_tags,
+                     report_success=True, add_year_tag=False, add_copyright_tags=False):
+    """Write .tag from a normalized row using the input path's stem."""
+    output_path = source_path.with_suffix(OUTPUT_EXTENSION)
 
     if output_path.exists() and not OVERWRITE_EXISTING:
         print(f"SKIP existing: {output_path.name}")
         return False
 
-    row = read_first_csv_row(csv_path)
-    if row is None:
-        print(f"SKIP unreadable/empty CSV: {csv_path.name}")
-        return False
-
-    fields = normalize_columns(row)
     general_value = fields.get("general") or fields.get("general tags", "")
     clean_tags, conditional_hits = clean_general_tags_with_debug(general_value)
-    write_conditional_log(csv_path, conditional_hits)
+    write_conditional_log(source_path, conditional_hits)
     clean_tags = apply_tag_dropout(
         clean_tags,
         dropout_rate=DROPOUT_RATE if DROPOUT_ENABLED else 0.0,

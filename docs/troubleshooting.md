@@ -78,7 +78,7 @@ and overrides the default in `config.txt`. Turn it off in the GUI to avoid the
 additional reasoning budget. Restart an already-open GUI after changing its
 saved settings externally.
 
-Check the log for missing CSV metadata or unusable prompts. Make sure each
+Check the log for missing source tags or unresolved tag categories or unusable prompts. Make sure each
 image has source tags: use a matching `.txt` file, a successful Danbooru lookup,
 or enable AnimeTimm tagging. Run the full pipeline again so it can prepare the
 metadata before captioning.

@@ -74,6 +74,7 @@ def run_pipeline(args):
                 args.refiner_thinking, args.refiner_json, use_torii=options["use_torii"],
             ),
             cwd=ROOT,
+            env={**os.environ, "VLCAPTIONER_TXT_METADATA": "1"},
         )
         if result.returncode:
             return result.returncode

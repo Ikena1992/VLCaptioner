@@ -1,7 +1,7 @@
 from file_io import atomic_write_text
-from dataset_files import IMAGE_EXTENSIONS
+from dataset_files import IMAGE_EXTENSIONS, TXT_METADATA, read_csv_metadata
 from runtime_config import pipeline_images
-from source_tag_file import MARKER, read_source_tags, has_source_tags
+from source_tag_file import MARKER, read_source_tags, has_source_tags, split_source_record, format_source_record
 import argparse
 import sys
 import os
@@ -399,7 +399,11 @@ def write_tags_atomically(txt_path: Path, content: str):
 
 
 def append_missing_tags(txt_path: Path, predicted_tags: list[str]) -> list[str]:
-    original_content = txt_path.read_text(encoding="utf-8-sig")
+    original_content = txt_path.read_text(encoding="utf-8-sig") if txt_path.exists() else ""
+    from_csv = TXT_METADATA and not original_content.strip() and txt_path.with_suffix(".csv").is_file()
+    if from_csv:
+        # A first prediction must not mask a CSV-only image's original tags.
+        original_content = format_source_record(read_csv_metadata(txt_path))
     existing_tags = split_tags(original_content)
     existing_normalized = {normalize_tag_for_compare(tag) for tag in existing_tags}
     missing_tags = []
@@ -410,11 +414,8 @@ def append_missing_tags(txt_path: Path, predicted_tags: list[str]) -> list[str]:
             missing_tags.append(tag)
             existing_normalized.add(normalized)
 
-    if missing_tags:
-        # read_source_tags strips whitespace; its length is not an offset into
-        # the original file. Preserve the suffix starting at the actual marker.
-        marker_offset = original_content.find("\n" + MARKER)
-        metadata_suffix = original_content[marker_offset:] if marker_offset >= 0 else ""
+    if missing_tags or (from_csv and existing_tags):
+        _, metadata_suffix = split_source_record(original_content)
         write_tags_atomically(txt_path, ", ".join([*existing_tags, *missing_tags]) + metadata_suffix)
 
     return missing_tags
@@ -490,7 +491,7 @@ def main():
                 raise ValueError("No tags passed the thresholds; no TXT file was created")
 
             txt_path = image_path.with_suffix(".txt")
-            if txt_path.is_file():
+            if TXT_METADATA or txt_path.is_file():
                 # Empty/metadata-only source files need full tagging too, but
                 # their metadata must survive regeneration.
                 append_missing_tags(txt_path, tags)

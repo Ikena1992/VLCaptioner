@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from file_io import file_hash as image_hash, atomic_write_text, atomic_write_json
-from dataset_files import IMAGE_EXTENSIONS as SUPPORTED_EXTENSIONS, read_optional_text
+from dataset_files import IMAGE_EXTENSIONS as SUPPORTED_EXTENSIONS, read_optional_text, has_image_metadata, TXT_METADATA
 
 from runtime_config import pipeline_images
 from image_failures import is_skipped, skip_image
@@ -83,7 +83,7 @@ def find_candidates(parquet_captions, cache_path=TORII_OUTPUT_CACHE):
                 continue
             if read_optional_text(image.with_suffix(".toriiOutput")) or restore_cached_output(image, cache_path):
                 continue
-            if not image.with_suffix(".csv").is_file():
+            if not has_image_metadata(image):
                 missing_csv.append(image.name)
                 continue
             candidates.append(image)
@@ -121,18 +121,21 @@ def restore_or_cache_parquet_outputs(
     return restored
 
 
-def discover_images(prompt_builder, parquet_captions, *, scan=None):
+def discover_images(prompt_builder, parquet_captions, *, scan=None, references=None):
     candidates, skipped_missing_csv = find_candidates(parquet_captions) if scan is None else scan
     if not candidates:
         return {}, skipped_missing_csv
-    explanations = prompt_builder.load_explanations(prompt_builder.CHARACTER_DB)
-    fallback = prompt_builder.load_wiki_explanations(prompt_builder.WIKI_CACHE_DB)
+    if references is None:
+        references = {}
+    if not references:
+        references["characters"] = prompt_builder.load_explanations(prompt_builder.CHARACTER_DB)
+        references["wiki"] = prompt_builder.load_wiki_explanations(prompt_builder.WIKI_CACHE_DB)
     prompts = {}
     for image in candidates:
         try:
             if is_skipped(image) or read_optional_text(image.with_suffix(".toriiOutput")):
                 continue
-            built = prompt_builder.build_torii_prompts(image, explanations, fallback)
+            built = prompt_builder.build_torii_prompts(image, references["characters"], references["wiki"])
             if built:
                 prompts[image] = built
         except Exception as error:
@@ -230,21 +233,29 @@ def main():
     scan = find_candidates(parquet)
     restored = restore_or_cache_parquet_outputs(parquet_folder, parquet, candidates=scan[0])
     print(f"Restored {restored} Torii report(s) from Parquet and cached them")
-    prompts, skipped_missing_csv = discover_images(load_prompt_builder(), parquet, scan=scan)
-    if not prompts:
-        print(f"Skipped without CSV metadata: {len(skipped_missing_csv)}")
-        return 0
-    client = OllamaClient(url, timeout)
-    client.ensure_model(model, tqdm.write)
+    builder = load_prompt_builder()
+    references = {}
+    candidates, missing = scan
+    if missing:
+        print(f"Skipped without metadata: {len(missing)}")
+    client = None
     failed = truncated = 0
     started = time.monotonic()
-    print(f"Generating Torii captions for {len(prompts):,} image(s)...", flush=True)
-    for index, image_path in enumerate(prompts, start=1):
-        succeeded, was_truncated = process_image(client, image_path, model, prompts)
-        failed += not succeeded
-        truncated += was_truncated
-        print(caption_progress("Torii captions", index, len(prompts),
-                               time.monotonic() - started, failed, truncated), flush=True)
+    size = 64 if TXT_METADATA else max(1, len(candidates))
+    for offset in range(0, max(1, len(candidates)), size):
+        prompts, _ = discover_images(
+            builder, parquet, scan=(candidates[offset:offset + size], []), references=references,
+        )
+        if prompts and client is None:
+            client = OllamaClient(url, timeout)
+            client.ensure_model(model, tqdm.write)
+            print(f"Generating Torii captions for {len(candidates):,} candidates...", flush=True)
+        for index, image_path in enumerate(prompts, start=offset + 1):
+            succeeded, was_truncated = process_image(client, image_path, model, prompts)
+            failed += not succeeded
+            truncated += was_truncated
+            print(caption_progress("Torii captions", index, len(candidates),
+                                   time.monotonic() - started, failed, truncated), flush=True)
     if failed:
         print(
             f"Torii failed for {failed} image(s). "

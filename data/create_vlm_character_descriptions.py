@@ -1,9 +1,8 @@
-from dataset_files import IMAGE_EXTENSIONS
+from dataset_files import IMAGE_EXTENSIONS, has_image_metadata, read_image_metadata
 from file_io import file_hash as digest
 from runtime_config import pipeline_images
 from image_failures import is_skipped
 """Generate character reference descriptions with the configured Ollama model."""
-import csv
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -58,8 +57,7 @@ def init_db():
         )
 
 def read_metadata(path):
-    with path.with_suffix(".csv").open(newline="", encoding="utf-8-sig") as f:
-        row = next(csv.DictReader(f), {})
+    row = read_image_metadata(path)
     return row.get("characters", "").strip(), row.get("general", "").strip()
 
 
@@ -89,13 +87,13 @@ def main():
         }
     candidates = {}
     for image in sorted(IMAGES.glob("*.*")):
-        if is_skipped(image):
-            continue
-        if image.suffix.lower() not in IMAGE_EXTENSIONS or not image.with_suffix(".csv").exists():
+        if image.suffix.lower() not in IMAGE_EXTENSIONS or is_skipped(image):
             continue
         try:
+            if not has_image_metadata(image):
+                continue
             characters, general = read_metadata(image)
-        except (OSError, ValueError) as error:
+        except Exception as error:
             tqdm.write(f"Skipping character reference {image.name}: {error}")
             continue
         if not characters or ", " in characters or characters in existing or "solo" not in general.lower():

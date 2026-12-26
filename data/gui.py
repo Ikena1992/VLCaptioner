@@ -762,7 +762,7 @@ class PipelineGUI:
                                   overwrite_caption_files, refiner_thinking, refiner_json, use_torii=use_torii), cwd=ROOT,
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                     encoding="utf-8", errors="replace",
-                    env={**os.environ, "PYTHONUNBUFFERED": "1", ENV_KEY: self.failure_file, "VLCAPTIONER_IMAGES": str(self.run_images)}, **options,
+                    env={**os.environ, "VLCAPTIONER_TXT_METADATA": "1", "PYTHONUNBUFFERED": "1", ENV_KEY: self.failure_file, "VLCAPTIONER_IMAGES": str(self.run_images)}, **options,
                 )
                 if self.cancel_requested.is_set():
                     self.terminate_process_tree()

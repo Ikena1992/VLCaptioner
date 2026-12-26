@@ -1,5 +1,6 @@
 """Transfer matching image bundles with recoverable publication and cleanup."""
 from dataset_files import IMAGE_EXTENSIONS, COMPANION_EXTENSIONS as SIDECAR_EXTENSIONS, group_dataset_files
+from source_tag_file import read_source_tags
 from file_io import file_hash, atomic_write_json, publish_file
 
 import json
@@ -147,6 +148,8 @@ def transfer(settings, cancel, emit):
             scanned += 1
             try:
                 content = caption.read_text(encoding='utf-8-sig')
+                if caption.suffix.lower() == '.txt':
+                    content = read_source_tags(content)
                 if matches(content, settings['keywords'], settings['excluded'], settings['mode'], settings['contains']):
                     matched += 1
                     bundle = groups[group_keys[caption]]

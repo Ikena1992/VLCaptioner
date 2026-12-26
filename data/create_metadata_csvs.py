@@ -5,6 +5,7 @@ import csv
 from pathlib import Path
 from image_failures import is_skipped, skip_image
 import logging
+from functools import lru_cache
 from tqdm import tqdm
 from danbooru_client import danbooru_get
 from danbooru_cache import TagCategoryCache
@@ -106,10 +107,11 @@ def get_tag_category(tag):
     cache_key = normalize_for_danbooru(tag)
 
     # Backwards compatibility for older cache entries that used the TXT tag as key.
-    if cache_key in tag_cache and tag_cache[cache_key] is not None:
-        return tag_cache[cache_key]
-    if tag in tag_cache and tag_cache[tag] is not None:
-        category = tag_cache[tag]
+    category = tag_cache.get(cache_key)
+    if category is not None:
+        return category
+    category = tag_cache.get(tag) if tag != cache_key else None
+    if category is not None:
         tag_cache[cache_key] = category
         return category
 
@@ -160,11 +162,20 @@ def split_txt_tags(content):
 
 def is_quality_tag(tag):
     """Recognize quality labels locally without querying Danbooru."""
-    normalized_tag = tag.strip().lower()
+    normalized_tag = tag.strip().lower().replace("_", " ")
     return (
         normalized_tag in quality_tags_set
         or normalized_tag.endswith(" quality")
     )
+
+
+@lru_cache(maxsize=32768)
+def confirmed_category(tag):
+    """Bound repeated category DB reads. Failed lookups must remain retryable."""
+    category = get_tag_category(tag)
+    if category is None:
+        raise RuntimeError(f"Danbooru category lookup unresolved for {tag!r}")
+    return category
 
 
 def tags_to_csv_row(md5_name, tags, metadata=None):
@@ -198,25 +209,23 @@ def tags_to_csv_row(md5_name, tags, metadata=None):
         if key in seen:
             continue
         seen.add(key)
-        normalized_tag = tag.strip().lower()
+        normalized_tag = tag.strip().lower().replace("_", " ")
 
-        if is_quality_tag(tag):
+        category = known_categories.get(key)
+        if category is None and is_quality_tag(tag):
             quality.append(tag)
             continue
 
-        if normalized_tag in safety_tags_set:
+        if category is None and normalized_tag in safety_tags_set:
             safety_tags.append(tag)
             continue
 
-        if normalized_tag in period_tags_set:
+        if category is None and normalized_tag in period_tags_set:
             period_tags.append(tag)
             continue
 
-        category = known_categories.get(key)
         if category is None:
-            category = get_tag_category(tag)
-        if category is None:
-            raise RuntimeError(f"Danbooru category lookup unresolved for {tag!r}")
+            category = confirmed_category(tag)
 
         if category == 1:
             artists.append(tag)
@@ -253,6 +262,23 @@ TAG_COLUMNS = ("characters", "copyright", "artists", "general", "meta",
                "safety tags", "quality tag", "period")
 
 
+def metadata_from_text(stem, content, metadata=None):
+    """Classify one image without storing the row or modifying source files."""
+    tags = split_txt_tags(content)
+    if not tags:
+        raise ValueError("Source tag file has no tags")
+    metadata = metadata or {}
+    row = tags_to_csv_row(stem, tags, metadata)
+    for key in CSV_FIELDNAMES:
+        if key not in TAG_COLUMNS and key != "md5":
+            value = metadata.get(key, metadata.get(key.replace("_", " "), ""))
+            row[key] = "" if value is None else str(value)
+    # Booru fetches intentionally omit the period from the visible list.
+    if not row["period"]:
+        row["period"] = metadata.get("period", "")
+    return row
+
+
 def write_csv(csv_file_path, row):
     """Publish complete metadata only if no destination already exists."""
     try:
@@ -281,17 +307,7 @@ def main():
             if csv_path.exists():
                 raise IsADirectoryError(f"CSV output path is not a file: {csv_path}")
             content = path.read_text(encoding="utf-8-sig")
-            tags = split_txt_tags(content)
-            if not tags:
-                raise ValueError("Source tag file has no tags")
-            # Create missing CSVs from the visible TXT tags.
-            metadata = read_source_metadata(content)
-            row = tags_to_csv_row(path.stem, tags, metadata)
-            if metadata is not None:
-                for key in CSV_FIELDNAMES:
-                    if key not in TAG_COLUMNS and key != "md5":
-                        value = metadata.get(key, "")
-                        row[key] = "" if value is None else str(value)
+            row = metadata_from_text(path.stem, content, read_source_metadata(content))
             if write_csv(csv_path, row):
                 created_files += 1
             else:

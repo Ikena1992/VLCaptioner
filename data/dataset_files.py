@@ -1,6 +1,7 @@
 """Canonical image formats and companion-file policies for dataset tools."""
 
 import csv
+import os
 from pathlib import Path
 
 # Ordered so tools that choose the first matching image agree on precedence.
@@ -44,8 +45,36 @@ def normalize_columns(row: dict[str, str]) -> dict[str, str]:
     return fields
 
 
+# Only newly launched pipelines opt in. Workers started by an already-running
+# GUI or CLI must continue using the CSV stage from that run.
+TXT_METADATA = os.environ.get("VLCAPTIONER_TXT_METADATA") == "1"
+
+
+def has_image_metadata(image_path):
+    return ((TXT_METADATA and image_path.with_suffix(".txt").is_file())
+            or image_path.with_suffix(".csv").is_file())
+
+
 def read_image_metadata(image_path):
-    """Read the first row of an image's metadata sidecar, if present."""
+    """Use current visible tags, with legacy CSVs as classification hints."""
+    if not TXT_METADATA:
+        return read_csv_metadata(image_path)
+    try:
+        content = image_path.with_suffix(".txt").read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return read_csv_metadata(image_path)
+    from create_metadata_csvs import metadata_from_text
+    from source_tag_file import read_source_metadata
+
+    source = read_source_metadata(content)
+    if source is None and image_path.with_suffix(".csv").is_file():
+        source = read_csv_metadata(image_path)
+        if source and not content.strip(" ,\r\n\t"):
+            return source
+    return normalize_columns(metadata_from_text(image_path.stem, content, source))
+
+
+def read_csv_metadata(image_path):
     try:
         with image_path.with_suffix('.csv').open(encoding='utf-8-sig', newline='') as source:
             return normalize_columns(next(csv.DictReader(source), {}))

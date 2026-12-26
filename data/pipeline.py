@@ -26,7 +26,6 @@ STAGES = (
     Stage("tag_images_with_wd14.py", "Generate image tags", "wd14"),
     Stage("tag_images_with_lighting.py", "Add lighting tags", "lighting_tags"),
     Stage("fetch_character_explanations.py", "Fetch character explanations"),
-    Stage("create_metadata_csvs.py", "Create metadata CSV files"),
     Stage("create_vlm_character_descriptions.py", "Create character descriptions"),
     Stage("generate_torii_captions.py", "Generate Torii captions", "use_torii"),
     Stage("normalize_torii_captions.py", "Normalize Torii captions", "use_torii"),
@@ -61,7 +60,6 @@ def stage_description(stage, overwrite_danbooru_txt=False, skip_wd14_high_confid
     return {
         "convert_images_to_webp.py": "Convert supported originals; preserve existing WebP files",
         "fetch_character_explanations.py": "Fetch missing character references",
-        "create_metadata_csvs.py": "Create missing CSV files from TXT tags; keep existing CSVs",
         "create_vlm_character_descriptions.py": "Generate missing character descriptions",
         "generate_torii_captions.py": "Reuse Torii reports; generate missing reports",
         "normalize_torii_captions.py": "Prepare Torii reports for refinement",

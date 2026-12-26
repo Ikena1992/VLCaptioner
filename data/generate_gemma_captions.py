@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from caption_terminology import unsupported_skin_shine
 from file_io import file_hash, atomic_write_text, read_optional_bytes, rollback_sidecar
+from dataset_files import TXT_METADATA, has_image_metadata
 from dataset_files import IMAGE_EXTENSIONS as SUPPORTED_EXTENSIONS, companion_paths, read_image_metadata, read_optional_text
 
 from runtime_config import load_bool, pipeline_images
@@ -246,14 +247,14 @@ def normalize_caption_output(text):
 
 
 def load_artist_names(image_path):
-    """Read the comma-separated artist tags from the image's sidecar CSV."""
+    """Read the comma-separated artist tags from the image's metadata."""
     row = read_image_metadata(image_path)
     raw_artists = row.get("artists") or row.get("artist") or ""
     return [artist.strip() for artist in raw_artists.split(",") if artist.strip()]
 
 
 def add_artist_prefix(caption, artist_names):
-    """Replace leading artist attribution with one canonical CSV-derived prefix."""
+    """Replace leading artist attribution with one canonical metadata-derived prefix."""
     formatted_artists = [
         artist if artist.startswith("@") else f"@{artist}"
         for artist in artist_names
@@ -314,20 +315,26 @@ def write_result(image_path, short_text, long_text, artist_names=None, preserve_
             raise
 
 
-def discover_images(prompt_builder, parquet_captions, overwrite_caption_cache=False, overwrite_caption_files=False, prepare_tags=None, create_json=False, use_torii=False):
-    explanations = fallback = None
-    prompts = {}
-    parquet_cache_prompts = {}
-    skipped = {"missing_csv": [], "no_prompt": [], "complete": []}
-    images = sorted(
+def ordered_images(parquet_captions):
+    return sorted(
         (path for path in IMAGES_DIR.iterdir() if path.suffix.lower() in SUPPORTED_EXTENSIONS),
         key=lambda image: (image.stem.lower() not in parquet_captions, image.name.lower()),
     )
+
+
+def discover_images(prompt_builder, parquet_captions, overwrite_caption_cache=False, overwrite_caption_files=False, prepare_tags=None, create_json=False, use_torii=False, *, images=None, references=None):
+    if references is None:
+        references = {}
+    prompts = {}
+    parquet_cache_prompts = {}
+    skipped = {"missing_csv": [], "no_prompt": [], "complete": []}
+    if images is None:
+        images = ordered_images(parquet_captions)
     for image in images:
         try:
             if not image.is_file() or is_skipped(image):
                 continue
-            if not image.with_suffix(".csv").exists():
+            if not has_image_metadata(image):
                 skipped["missing_csv"].append(image.name)
                 continue
             short_path, long_path = image.with_suffix(".short"), image.with_suffix(".long")
@@ -344,13 +351,15 @@ def discover_images(prompt_builder, parquet_captions, overwrite_caption_cache=Fa
             continue
 
         # Database failures affect the whole run, not an individual image.
-        if (not complete or uses_parquet) and explanations is None:
-            explanations = prompt_builder.load_character_explanations(prompt_builder.CHARACTER_DB)
-            fallback = prompt_builder.load_wiki_explanations(prompt_builder.WIKI_CACHE_DB)
+        if (not complete or uses_parquet) and not references:
+            references["characters"] = prompt_builder.load_character_explanations(prompt_builder.CHARACTER_DB)
+            references["wiki"] = prompt_builder.load_wiki_explanations(prompt_builder.WIKI_CACHE_DB)
         try:
             if not complete or uses_parquet:
                 torii_output = "" if uses_parquet or not use_torii else read_optional_text(image.with_suffix(".toriiOutput"))
-                built = prompt_builder.build_gemma_prompts(image, explanations, fallback, torii_output)
+                built = prompt_builder.build_gemma_prompts(
+                    image, references["characters"], references["wiki"], torii_output
+                )
                 if built and uses_parquet:
                     parquet_cache_prompts[image] = built["long"]
                 if not complete:
@@ -667,21 +676,21 @@ def build_image_finalizer(add_year_tag=False, add_copyright_tags=False):
     def prepare_tags(image_path):
         if image_path in prepared:
             return
-        csv_path = image_path.with_suffix(".csv")
-        if not tag_files.process_csv(
-            csv_path,
-            tag_rng,
-            dropout_rng,
-            dropout_protected_tags,
-            report_success=False,
-            add_year_tag=add_year_tag,
-            add_copyright_tags=add_copyright_tags,
-        ):
+        options = dict(
+            rng=tag_rng, dropout_rng=dropout_rng, dropout_protected_tags=dropout_protected_tags,
+            report_success=False, add_year_tag=add_year_tag, add_copyright_tags=add_copyright_tags,
+        )
+        if TXT_METADATA:
+            written = tag_files.process_metadata(image_path, read_image_metadata(image_path), **options)
+        else:
+            written = tag_files.process_csv(image_path.with_suffix(".csv"), **options)
+        if not written:
             raise RuntimeError(f"Could not create tag file for {image_path.name}")
         prepared.add(image_path)
 
     def finish(image_path):
         prepare_tags(image_path)
+        prepared.discard(image_path)
         if not finalizer.process_caption_pair(
             image_path.with_suffix(".short"), report_success=False
         ):
@@ -693,6 +702,36 @@ def build_image_finalizer(add_year_tag=False, add_copyright_tags=False):
 
 def refinement_progress(processed, total, elapsed, skipped=0):
     return caption_progress("Refining captions", processed, total, elapsed, skipped)
+
+
+def refinement_work(images, parquet, model, args, finish_image, create_json):
+    """Keep only one bounded batch of prompts live, sharing reference tables."""
+    builder = load_prompt_builder()
+    references = {}
+    cached = missing = no_prompt = 0
+    batch_size = 64 if TXT_METADATA else max(1, len(images))
+    for offset in range(0, max(1, len(images)), batch_size):
+        batch = images[offset:offset + batch_size]
+        prompts, skipped, archives = discover_images(
+            builder, parquet, args.overwrite_caption_cache, args.overwrite_caption_files,
+            prepare_tags=finish_image.prepare_tags, create_json=create_json,
+            use_torii=args.use_torii, images=batch, references=references,
+        )
+        cached += cache_parquet_long_captions(
+            parquet, archives, model, overwrite=args.overwrite_caption_cache,
+        )
+        missing += len(skipped["missing_csv"])
+        no_prompt += len(skipped["no_prompt"])
+        for index, name in enumerate(skipped["complete"], start=offset + 1):
+            image = IMAGES_DIR / name
+            if not is_skipped(image):
+                yield index, image, None
+        for index, image in enumerate(prompts, offset + len(skipped["complete"]) + 1):
+            if not is_skipped(image):
+                yield index, image, prompts
+    print(f"Cached {cached} matching Parquet long caption(s).")
+    if missing or no_prompt:
+        print(f"Skipped without metadata: {missing}, without usable prompt: {no_prompt}")
 
 
 def main(argv=None):
@@ -736,57 +775,30 @@ def main(argv=None):
         if image.suffix.lower() in SUPPORTED_EXTENSIONS
     }
     parquet = load_parquet_captions(SCRIPT_DIR / "parquet", local_stems)
-    prompts, skipped, parquet_cache_prompts = discover_images(
-        load_prompt_builder(), parquet, args.overwrite_caption_cache,
-        args.overwrite_caption_files, prepare_tags=finish_image.prepare_tags, create_json=create_json, use_torii=args.use_torii,
-    )
-    cached_parquet = cache_parquet_long_captions(
-        parquet,
-        parquet_cache_prompts,
-        model,
-        overwrite=args.overwrite_caption_cache,
-    )
-    print(f"Cached {cached_parquet} matching Parquet long caption(s).")
-    prompts = {image: prompt for image, prompt in prompts.items() if not is_skipped(image)}
-    completed_images = [IMAGES_DIR / name for name in skipped["complete"] if not is_skipped(IMAGES_DIR / name)]
-    if not prompts and not completed_images:
-        print("No images to process.")
-        print(f"Skipped without CSV metadata: {len(skipped['missing_csv'])}")
-        print(f"Skipped without usable prompt: {len(skipped['no_prompt'])}")
-        print(f"Skipped with existing result/cache: {len(skipped['complete'])}")
-        return 0
+    images = ordered_images(parquet)
+    work = refinement_work(images, parquet, model, args, finish_image, create_json)
     failed_other = 0
-    for image_path in tqdm(
-        completed_images,
-        desc="Finalizing completed captions",
-        unit="image",
-        dynamic_ncols=True,
-    ):
-        try:
-            finish_image(image_path)
-        except Exception as error:
-            failed_other += 1
-            skip_image(image_path, error)
     failed_context = 0
     failed_repeat = 0
     reviewed = 0
-    if prompts and configured_model.lower() != "auto":
+    if configured_model.lower() != "auto":
         client = LazyModelClient(client)
     refinement_started = time.monotonic()
-    print(f"Refining captions for {len(prompts):,} image(s)...", flush=True)
-    for index, image_path in enumerate(prompts, start=1):
+    print(f"Refining captions for {len(images):,} image(s)...", flush=True)
+    for index, image_path, prompts in work:
         try:
-            process_image(
-                client,
-                image_path,
-                model,
-                prompts,
-                parquet,
-                args.overwrite_caption_cache,
-                context_size,
-                args.overwrite_caption_files,
-                thinking=thinking, create_json=create_json,
-            )
+            if prompts is not None:
+                process_image(
+                    client,
+                    image_path,
+                    model,
+                    prompts,
+                    parquet,
+                    args.overwrite_caption_cache,
+                    context_size,
+                    args.overwrite_caption_files,
+                    thinking=thinking, create_json=create_json,
+                )
             finish_image(image_path)
         except OllamaUnavailableError:
             # A missing server/model is shared by the remaining batch. Stop
@@ -813,7 +825,7 @@ def main(argv=None):
             else:
                 failed_other += 1
         print(refinement_progress(
-            index, len(prompts), time.monotonic() - refinement_started,
+            index, len(images), time.monotonic() - refinement_started,
             failed_context + failed_repeat + failed_other,
         ), flush=True)
     if failed_context or failed_repeat or failed_other:

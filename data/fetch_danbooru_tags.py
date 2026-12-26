@@ -1,5 +1,5 @@
 from file_io import atomic_write as shared_atomic_write
-from dataset_files import IMAGE_EXTENSIONS
+from dataset_files import IMAGE_EXTENSIONS, TXT_METADATA
 from runtime_config import pipeline_images
 from quality_tags import get_quality_tag, normalize_quality_tag
 import os
@@ -12,7 +12,7 @@ from tqdm import tqdm
 from danbooru_client import danbooru_get
 from gelbooru_client import lookup_gelbooru
 from year_tags import get_year_tag
-from source_tag_file import has_source_tags
+from source_tag_file import has_source_tags, format_source_record
 from image_failures import is_skipped, skip_image
 
 # ---------------- CONFIG ----------------
@@ -52,11 +52,18 @@ def atomic_write(path, write):
     """Write source tags with the historical CSV/newline settings."""
     shared_atomic_write(path, write, newline="", prefix=".source-tags-")
 
-def save_tags(md5_hash, tags, overwrite_existing_txt=False, image_folder=None):
-    """Save CSV and TXT files for an image's tags."""
+def save_tags(md5_hash, tags, overwrite_existing_txt=False, image_folder=None, *,
+              txt_metadata=None, legacy_folder=None):
+    """Write source tags and preserve booru fields across restarts."""
     folder = IMAGE_FOLDER if image_folder is None else image_folder
+    if txt_metadata is None:
+        txt_metadata = TXT_METADATA
     csv_path = os.path.join(folder, f"{md5_hash}.csv")
     txt_path = os.path.join(folder, f"{md5_hash}.txt")
+
+    write_txt = overwrite_existing_txt or not has_source_tags(Path(txt_path))
+    if txt_metadata and not write_txt:
+        return
 
     score = tags.get("score", 0)
     quality_tag = get_quality_tag(score, tags.get("rating"))
@@ -76,15 +83,18 @@ def save_tags(md5_hash, tags, overwrite_existing_txt=False, image_folder=None):
         "created_at": tags.get("created_at", ""),
         "year tag": get_year_tag(tags.get("created_at", "")),
     }
-    # Enrich legacy CSVs without discarding manually edited/tagger-added fields.
-    if os.path.exists(csv_path) and not overwrite_existing_txt:
-        with open(csv_path, newline="", encoding="utf-8-sig") as handle:
+    # Keep manual fields from legacy downloads without changing their CSV.
+    legacy_path = Path(legacy_folder or folder) / f"{md5_hash}.csv"
+    if not overwrite_existing_txt and legacy_path.is_file():
+        with legacy_path.open(newline="", encoding="utf-8-sig") as handle:
             old = next(csv.DictReader(handle), {})
         row.update({key: value for key, value in old.items() if key and value})
     row["quality tag"] = get_quality_tag(row.get("score"), row.get("rating")) or normalize_quality_tag(row["quality tag"])
-    if overwrite_existing_txt or not has_source_tags(Path(txt_path)):
-        all_tags = [row[key] for key in ("characters", "copyright", "artists", "general", "meta", "safety tags", "quality tag") if row[key]]
-        atomic_write(txt_path, lambda handle: handle.write(", ".join(all_tags) + "\n"))
+    if write_txt:
+        content = format_source_record(row, include_metadata=txt_metadata)
+        atomic_write(txt_path, lambda handle: handle.write(content))
+    if txt_metadata:
+        return
     def write_csv(handle):
         writer = csv.DictWriter(handle, fieldnames=list(row))
         writer.writeheader()

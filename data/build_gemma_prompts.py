@@ -7,7 +7,7 @@ import sqlite3
 import re
 from collections import Counter
 from tqdm import tqdm  # pip install tqdm
-from caption_terminology import NO_SKIN_SHINE, build_terminology_section
+from caption_terminology import NO_SKIN_SHINE, build_detail_check, build_terminology_section
 from cache_seed import ensure_runtime_cache
 from caption_characters import clean_explanation, display_character_name, normalize_character_key, select_character_tags
 from torii_output import sanitize_torii_output
@@ -401,7 +401,8 @@ def build_caption_prompts(
     if "shiny skin" not in raw_tags_set:
         common_rules.append(NO_SKIN_SHINE)
 
-    if has_multi or len(character_names) > 1:
+    multiple = has_multi or len(character_names) > 1
+    if multiple:
         common_rules.append(
             "First silently map each person by position and distinctive features. "
             "Keep clothing, markings and actions with their owner. A tag for "
@@ -514,7 +515,7 @@ def build_caption_prompts(
         "do not establish a matching top. Describe visible shapes and "
         "colors in blurred backgrounds without naming an unrecognizable place. "
     )
-    final_check = ""
+    final_check = build_detail_check(raw_tags_set, multiple)
     if has_bag(raw_tags_set):
         final_check += (
             "Bag check: ignore the report's claims about bag contents. Inspect "
@@ -544,6 +545,12 @@ def build_caption_prompts(
         "symbolism, artistic style or what the scene emphasizes. Never "
         "state a content rating or end with a sentence starting 'The overall'. "
     )
+    if multiple and character_names:
+        final_check += (
+            "Introduce each named subject by name on first mention. "
+            "Required names: " + ", ".join(character_names) + ". "
+            "Use the names again for hand ownership and contact targets. "
+        )
     short_rules.append(
         final_check + "Check the word count silently. Return only the new summary "
         "in at most 85 words, followed by END_CAPTION."

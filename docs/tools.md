@@ -59,12 +59,11 @@ launches `data/GUI.pyw` using the installed Python environment.
    waits for cancellation and cleanup.
 
 Original image files are saved in `images/` as `<md5>.<original extension>`.
-Each download also saves `<md5>.txt` and `<md5>.csv` using the captioner's
-existing tag writer: categorized tags, readable spaces instead of underscores,
-safety/quality tags, and CSV source metadata. Gelbooru categories use the shared
-tag cache and API. Existing nonempty TXT files are preserved; skipped images
-are not modified. CSV metadata is enriched using the same rules as the captioner,
-preserving existing nonempty fields.
+Each new `<md5>.txt` contains readable tags on the first line and a
+`# VLTagger metadata:` record with tag categories and post details on the
+second line. The captioner reads both directly. Gelbooru categories use
+the shared tag cache and API. Downloads preserve existing nonempty TXT
+files and leave legacy CSVs untouched. No new CSV is created.
 
 The downloader remembers all rows and the blacklist when starting downloads
 or closing the window, and restores them on reopening. Settings are stored
@@ -80,7 +79,7 @@ Matching MD5 image filenames anywhere in `images/` or `done/` (including subfold
 and converted images with a different extension) are skipped. Downloaded files
 are verified against the site's MD5 before publication; partial files are removed.
 Tag files are prepared separately before publication, so cancellation during tag
-preparation does not leave TXT/CSV files without an image. Failed image publication
+preparation does not leave TXT files without an image. Failed image publication
 rolls back changes to tag files. The completion status reports errors explicitly.
 Existing images are never overwritten. API credentials use the existing
 `DANBOORU_LOGIN` / `DANBOORU_API_KEY` and `GELBOORU_USER_ID` /
@@ -273,7 +272,7 @@ model check. `OLLAMA_MODEL=auto` still queries Ollama to identify the model.
 
 Tag lookup searches Danbooru first, then Gelbooru when no matching post is found.
 Both use the MD5 in the image filename. Gelbooru results retain tag categories,
-rating, score, post ID, and original source URL; the CSV `source` is `gelbooru`.
+rating, score, post ID, and original source URL. The metadata field `source` is `gelbooru`.
 The optional year tag uses the matched post's upload year and is omitted when
 the source has no usable date. The pipeline does not generate aesthetic score
 tags such as `score_1` through `score_9`; post scores only determine quality

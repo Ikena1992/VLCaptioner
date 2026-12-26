@@ -213,27 +213,22 @@ class ImageAlreadyExists(FileExistsError):
 
 
 def publish_bundle(temporary, target, staging):
-    """Commit prepared sidecars, publish the image last, and roll back on failure."""
-    changed = []
+    """Publish the TXT first, rolling it back if the image cannot be saved."""
+    destination = target.with_suffix(".txt")
+    prepared = staging / destination.name
+    previous = read_optional_bytes(staging / (destination.name + ".original"))
+    published = prepared.read_bytes()
+    changed = False
+    if published != previous and read_optional_bytes(destination) == previous:
+        publish_file(prepared, destination, overwrite=previous is not None)
+        changed = True
     try:
-        for extension in ("txt", "csv"):
-            destination = target.with_suffix("." + extension)
-            prepared = staging / destination.name
-            # Preserve tag files edited while the download was in progress.
-            snapshot = staging / (destination.name + ".original")
-            previous = read_optional_bytes(snapshot)
-            published = prepared.read_bytes()
-            if published == previous or read_optional_bytes(destination) != previous:
-                continue
-            publish_file(prepared, destination)
-            changed.append((destination, published, previous))
-        try:
-            publish_file(temporary, target, overwrite=False)
-        except FileExistsError as error:
-            raise ImageAlreadyExists(target) from error
-    except BaseException:
-        for destination, published, previous in reversed(changed):
+        publish_file(temporary, target, overwrite=False)
+    except BaseException as error:
+        if changed:
             rollback_sidecar(destination, published, previous)
+        if isinstance(error, FileExistsError):
+            raise ImageAlreadyExists(target) from error
         raise
 
 
@@ -306,18 +301,17 @@ def save_original(post, source, images, done, known, cancel, log=lambda message:
             known.add(md5)
             return "skipped"
         stage = "tag files"
-        log(f"Preparing captioner TXT and CSV tags for {md5}…")
+        log(f"Preparing captioner TXT tags for {md5}…")
         tags = (gelbooru_post_to_tags(post) if source == "Gelbooru"
                 else danbooru_post_to_tags(post))
         with tempfile.TemporaryDirectory(dir=images, prefix=".download-tags-") as folder:
             staging = Path(folder)
-            for extension in ("txt", "csv"):
-                original = images / f"{md5}.{extension}"
-                if original.exists():
-                    snapshot = staging / (original.name + ".original")
-                    shutil.copyfile(original, snapshot)
-                    shutil.copyfile(snapshot, staging / original.name)
-            save_tags(md5, tags, image_folder=staging)
+            original = target.with_suffix(".txt")
+            if original.exists():
+                snapshot = staging / (original.name + ".original")
+                shutil.copyfile(original, snapshot)
+                shutil.copyfile(snapshot, staging / original.name)
+            save_tags(md5, tags, image_folder=staging, txt_metadata=True, legacy_folder=images)
             if cancel.is_set():
                 log("Cancelled before saving; discarded prepared image and tag files.")
                 return "cancelled"
@@ -329,7 +323,7 @@ def save_original(post, source, images, done, known, cancel, log=lambda message:
                 known.add(md5)
                 return "skipped"
         known.add(md5)
-        log(f"Saved {target}; TXT/CSV tags ready (existing nonempty TXT preserved).")
+        log(f"Saved {target}; TXT tags ready (existing nonempty TXT preserved).")
         return "downloaded"
     except (requests.RequestException, OSError, RuntimeError, ValueError) as error:
         log(f"Failed during {stage}: {failure_reason(error)}")

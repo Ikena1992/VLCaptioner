@@ -353,19 +353,73 @@ butt plug
 
 # Explicit anatomy and censorship tags that must retain the same vocabulary as
 # the tag caption. These complement the acts sourced from the Danbooru group.
-EXACT_CAPTION_TERMS |= frozenset({
+ANATOMY_TERMS = frozenset({
     "anus",
-    "bar censor",
     "breasts",
-    "censored",
+    "cervix",
     "clitoris",
-    "erection",
-    "mosaic censoring",
     "nipples",
     "penis",
     "pussy",
+    "rectum",
+    "urethra",
+    "vagina",
+    "vulva",
+})
+
+EXACT_CAPTION_TERMS |= ANATOMY_TERMS | frozenset({
+    "bar censor",
+    "censored",
+    "clitoris leash",
+    "erection",
+    "mosaic censoring",
     "sex toy",
 })
+
+
+def build_detail_check(tags: set[str], multiple: bool) -> str:
+    """Keep tag-specific requirements near the end of both caption tasks."""
+    rules = []
+    anatomy = sorted(ANATOMY_TERMS & tags)
+    if anatomy:
+        rules.append(
+            "Required anatomical terms: " + ", ".join(anatomy) + ". "
+            "Include every listed term in natural prose, even in a short summary. "
+            "Keep these structures distinct. Do not invent visibility or contact. "
+        )
+    if "clitoris leash" in tags:
+        rules.append(
+            "The clitoris leash attaches to the clitoris. State this connection "
+            "explicitly. A collar is a separate accessory, not its attachment point. "
+        )
+    if multiple:
+        rules.append(
+            "Trace each hand from fingertips through wrist, elbow and shoulder. "
+            "Match gloves, claws, scales, cuffs and sleeves to the same person "
+            "across overlaps. Distinguish the hand's owner from the person touched. "
+            "Check each contact independently. One person may perform multiple "
+            "actions. Do not invent a reciprocal action. Name actor and "
+            "recipient for each. Omit left or right "
+            "unless the anatomical side is clear. "
+        )
+        if not tags.isdisjoint(RELATIONAL_CAPTION_TERMS):
+            rules.append(
+                "Account for each distinct contact once. A broad tag such as "
+                "groping can describe the same contact as a specific grab. "
+            )
+        if "paw gloves" in tags:
+            rules.append(
+                "Identify who wears the paw gloves. Count the visible paws, "
+                "including idle paws in the foreground. A paw resting away "
+                "from a contact cannot also be the hand making that contact. "
+                "In a duo with one person wearing two solid mittens, group "
+                "both bare hands under the other person's name. Describe "
+                "what that person does with one hand and with the other "
+                "in the same sentence, then describe the paws separately. "
+                "Use the fingers actually touching each surface to decide "
+                "ownership, even when the wrist is hidden. "
+            )
+    return "".join(rules)
 
 # Danbooru uses "another" and "own" as abstract relationship placeholders.
 # They should not be copied literally into natural language when the visible
@@ -398,6 +452,10 @@ RELATIONAL_CAPTION_TERMS = {
     "hand on another's shoulder": (
         "{actor_possessive} hand on {target_possessive} shoulder",
         ("hand", "shoulder"),
+    ),
+    "hand on another's ass": (
+        "{actor_possessive} hand on {target_possessive} ass",
+        ("hand", "ass"),
     ),
     "grabbing own ass": (
         "{actor} grabbing {actor_possessive} own ass",

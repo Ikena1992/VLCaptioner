@@ -82,14 +82,14 @@ file just because the window closes.
 | **Bypass refinement caption cache** | Bypasses long, short and JSON caches. With JSON creation enabled, regenerates existing JSON files too. Torii reports and Parquet inputs are reused. | Reuses cached captions when available and keeps existing JSON files. Existing long/short files follow the option below. |
 | **Overwrite existing .long and .short files** | Replaces both caption files even when they already exist; cache use follows the setting above. | Keeps existing `.long` files and skips images that have both caption files. |
 | **Add upload year to .tag files** | Adds `year YYYY` when a post date is available. | Omits the year tag. |
-| **Include copyright and series tags in .tag files** | Includes them in `.tag` and `.combined`. | Omits them there; source TXT and CSV retain them. |
+| **Include copyright and series tags in .tag files** | Includes them in `.tag` and `.combined`. | Omits them there. The refiner can still use the series from the source tags. |
 
 The pipeline converts images, fetches Danbooru tags, and runs local AnimeTimm
-tagging where needed. It looks up tag and character explanations and creates
-the CSV metadata needed for captioning. Eligible clean, single-character images also
+tagging where needed. It looks up tag and character explanations and reads
+metadata from the source tags on demand. Eligible clean, single-character images also
 supply generated character references.
 
-Torii then produces visual analysis, which is normalized and passed to the
+When enabled, Torii then produces visual analysis, which is normalized and passed to the
 refinement model. The final stage creates long and short captions and cleans the
 tags. Each asset set is checked before publication: passing sets go straight to
 `done/`, and flagged sets go straight to `captionReview/`. Existing caches are
@@ -103,10 +103,18 @@ The **Steps** tab shows how the selected options affect each step. During a
 run it reports Pending, Running, Done, Skipped, Failed, or Stopped. Work is
 checked immediately before each step, so tags fetched earlier in the run can
 make local tagging unnecessary. Steps after a failure are marked Not run.
-The metadata step creates a CSV from TXT tags only when no CSV exists.
-Existing CSVs are skipped, even if the TXT tags have changed. Post metadata
-is restored from the TXT metadata record when creating a new CSV. Unresolved
-tag categories skip the affected image for the current run so incomplete
+
+The GUI and command-line pipeline build metadata in memory from the current
+`.txt` tags. They do not create per-image CSVs or a metadata database.
+Existing CSVs can supply category and post information for plain TXT files.
+If only a CSV is available, the metadata reader can still use it.
+
+The refiner and optional Torii stage prepare up to 64 images per batch.
+After an interruption, restart with the same settings and leave overwrite
+options off to reuse completed files and cached captions. A saved long caption
+can be reused when the short caption is still missing.
+
+Unresolved tag categories skip the affected image for the current run so incomplete
 metadata can be fixed and retried. Per-image conversion, tagging, metadata,
 captioning, and finalization failures are logged; remaining images continue.
 Skipped images stay in `images/`, and a new run retries them. The GUI reports
@@ -135,8 +143,9 @@ a dataset consistent with v2, restore source tags without v1 lighting additions
 before running the lighting stage again. Previously generated captions and Torii
 reports also need regeneration to reflect the new tags.
 
-The lighting stage appends missing tags to source TXT files and updates the
-general tags in existing CSV metadata without replacing other fields. Known
+The lighting stage appends missing tags to the visible TXT list and leaves
+legacy CSVs untouched. If an image only has a CSV, the tagger copies the
+original tags and post details into the new TXT before adding predictions. Known
 lighting labels are categorized locally, including labels absent from Danbooru.
 Lighting tags then participate in tag generation and caption prompts. Existing
 completed captions and Torii reports still follow their usual reuse rules.
@@ -190,11 +199,17 @@ Each completed image has these companion files in `done/`:
 The `.tag` generator intentionally drops most booru meta tags. It includes
 only medium-related meta tags, such as `watercolor (medium)` and
 `traditional media`; resolution tags such as `highres` are not needed for
-training. The fetched meta tags remain available in the CSV until finalization.
-Fetched `.txt` files retain the complete meta list as plain tags. CSV files
-store post ID, source, score, rating, date, and tag categories from the booru
-response. If a CSV is missing, it can be rebuilt from the `.txt` tags, but
-post metadata absent from the text cannot be recovered without another lookup.
+training. A new booru lookup during captioning saves the visible tags on the
+first line of the source `.txt` file. A separate `# VLTagger metadata:` line
+preserves the original post fields and tag categories for later runs. Use
+`.tag` or `.combined` for training. Neither includes this metadata record.
+Keep the metadata record last. Place edits above it, using commas or newlines
+to separate tags. A quality tag in the visible list takes priority over a
+quality label derived from the post score. Malformed metadata records cause
+the affected image to be skipped for repair and retry.
+
+Plain TXT files still work, but missing post details such as upload dates
+may require a new booru lookup.
 
 Generated captions can contain errors and benefit from review before training.
 

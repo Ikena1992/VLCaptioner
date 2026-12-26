@@ -11,6 +11,7 @@ Files are updated in place. By default .tag, .txt and .combined are processed.
 import argparse
 from pathlib import Path
 from file_io import atomic_path
+from source_tag_file import read_source_tags, split_source_record
 
 
 QUALITY_TAGS = {
@@ -31,6 +32,12 @@ def set_masterpiece(text):
 
 
 def update_caption(text, extension):
+    if extension == '.txt':
+        tags, suffix = split_source_record(text)
+        if suffix and not tags.strip(" ,\r\n\t"):
+            return text
+        if suffix:
+            return set_masterpiece(read_source_tags(tags)) + suffix
     if extension == '.combined':
         # Finalization writes: comma-separated tags + '. ' + short caption.
         tags, separator, caption = text.partition('. ')

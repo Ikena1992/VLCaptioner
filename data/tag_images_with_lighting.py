@@ -9,7 +9,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 from tqdm import tqdm
 
-from dataset_files import IMAGE_EXTENSIONS
+from dataset_files import IMAGE_EXTENSIONS, TXT_METADATA
 from file_io import atomic_output
 from image_failures import is_skipped, skip_image
 from lighting_tags import LIGHTING_TAGS, MODEL_REPO, MODEL_REVISION, MODEL_VERSION
@@ -86,6 +86,8 @@ def save_lighting_tags(image_path, tags):
         raise ValueError("Lighting tagger returned invalid tags")
     tags = [clean_tag(tag) for tag in dict.fromkeys(tags)]
     txt_path = image_path.with_suffix(".txt")
+    if TXT_METADATA:
+        return append_missing_tags(txt_path, tags) if tags else []
     if txt_path.exists():
         # Validate the source before publishing CSV changes. In particular,
         # unreadable files and directories must leave all metadata untouched.
