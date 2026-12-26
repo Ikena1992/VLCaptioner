@@ -428,15 +428,12 @@ def build_caption_prompts(
         )
 
     common_rules.append(
-        "Check the image for writing even when no text tags are supplied. "
-        "Transcribe legible non-watermark text exactly, preserving its original "
-        "script, spelling, punctuation, and line breaks. Do not translate, "
-        "paraphrase, romanize, or normalize it. Describe ordering, relative "
-        "position, alignment, size hierarchy, font/style, color, spacing, and "
-        "arrangement of text blocks where visible. Do not guess unreadable "
-        "wording. Exclude watermarks, copyright notices and artist credits. "
-        "When writing is absent, "
-        "omit the topic. Follow the writing coverage in the caption task. "
+        "Check for writing even without a text tag. Follow the caption task "
+        "for how much to include. Quote only legible words in their original "
+        "script and spelling. Exclude watermarks, copyright and artist credits. "
+        "Describe the viewpoint independently of gaze. Verify left and right "
+        "against the frame edges as the viewer sees them. Never mirror the "
+        "scene to match a facing subject's own left and right. "
     )
 
     if not character_names:
@@ -487,11 +484,12 @@ def build_caption_prompts(
         "Condense the long caption in fresh words. Keep the same actor, "
         "recipient and hand type for each contact unless the image clearly "
         "contradicts them. Omit an uncertain contact. Open with the named "
-        "subject if known, the pose and the main action. Keep defining "
-        "anatomical details with their owner. Omit secondary clothing "
-        "details, minor props, lighting and peripheral writing. Include only "
-        "text essential to understanding the scene. Drop secondary details "
-        "before shortening the main action. Use complete sentences. "
+        "viewpoint, subject by name if known, pose and main action. Keep defining "
+        "anatomical details with their owner. Spend the word budget first on "
+        "visual facts: distinctive features, expression, important objects, "
+        "and striking light or shadow patterns. Omit secondary clothing details. "
+        "Omit dialogue unless essential to the action. If essential, quote "
+        "only a few exact words. Use complete sentences. "
     )
 
     long_rules = [
@@ -516,12 +514,17 @@ def build_caption_prompts(
         "Describe held objects, furniture, architecture, landscape, decorations, "
         "effects, lighting, shadows, reflections, and visible writing where "
         "present. Locate each element relative to the frame or a nearby "
-        "subject. Include its relevant colors, shapes, patterns, orientation, "
+        "subject. Describe any strong division between light and shadow, "
+        "where the boundary crosses the subject and which side is lit. "
+        "For each distinctive object include relevant colors, shapes, orientation, "
         "and count. Describe cropped and partly hidden elements only to the "
         "extent supported by the supplied sources. ",
         "Retain specific anatomy, actions, contact, fluids and related "
         "objects established by the tags or clearly visible in the frame. "
         "A report alone cannot establish a detail. ",
+        "Transcribe legible scene text and dialogue exactly, preserving "
+        "punctuation, original line breaks and reading order. Describe each "
+        "block's position, color and typography. Never guess unreadable text. ",
     ]
 
     long_rules.append(
@@ -532,6 +535,34 @@ def build_caption_prompts(
         "colors in blurred backgrounds without naming an unrecognizable place. "
     )
     final_check = build_detail_check(raw_tags_set, multiple)
+    if "pov" in raw_tags_set:
+        final_check += (
+            "The viewpoint participant may be entirely off frame. Describe "
+            "ambiguous foreground shapes by color only. "
+        )
+    if raw_tags_set.intersection({"multicolored hair", "two-tone hair", "split-color hair"}):
+        final_check += (
+            "For split hair, inspect the roots and bangs from the left edge "
+            "of the picture to the right. Name the color on the viewer's "
+            "left first, then the viewer's right. Match ornaments to the "
+            "strand beneath them. Trace loose hair across shoulders and arms "
+            "before calling a strip of color a sleeve or strap. "
+        )
+    if raw_tags_set.intersection({"smile", "open mouth", "teeth", "tongue out"}):
+        final_check += (
+            "Check how far the eyelids open, the mouth shape and any "
+            "distinctive tooth shapes. "
+        )
+    eye_colors = sorted(tag for tag in raw_tags_set if tag.endswith(" eyes") and
+                        tag.split()[0] in {"red", "orange", "yellow", "green", "blue", "purple",
+                                            "pink", "brown", "black", "grey", "white"})
+    if eye_colors:
+        final_check += "Keep the tagged iris color: " + ", ".join(eye_colors) + ". "
+    if "smartphone" in raw_tags_set:
+        final_check += (
+            "Check the phone orientation and visible screen layout, including "
+            "thumbnails or rows of text. Do not infer the app or its purpose. "
+        )
     if has_bag(raw_tags_set):
         final_check += (
             "Bag check: ignore the report's claims about bag contents. Inspect "
@@ -551,7 +582,9 @@ def build_caption_prompts(
         )
     final_check += (
         "Before answering, silently compare the draft with the image. "
-        "Verify each contact, fastening, count and quotation. Remove guesses, "
+        "Verify each contact, fastening, count and quotation. Describe "
+        "distinctive accessories by their actual geometry, including "
+        "intersecting lines or repeated shapes. Remove guesses, "
         "claims about absent features and repeated actions. Use active verbs "
         "instead of naming an action after describing it. Capitalize sentences "
         "and names consistently. End on a concrete visible detail. Delete "
@@ -579,6 +612,31 @@ def build_caption_prompts(
             "Introduce each named subject by name on first mention. "
             "Required names: " + ", ".join(character_names) + ". "
             "Use the names again for hand ownership and contact targets. "
+        )
+    if any(tag.endswith((" username", " logo", " watermark")) or tag == "artist name" for tag in raw_tags_set):
+        final_check += "Omit artist handles, platform icons and watermarks. "
+    if raw_tags_set.intersection({"multicolored hair", "two-tone hair", "split-color hair"}):
+        final_check += (
+            "Check hair against fabric. Name a garment only if supported by "
+            "a clothing tag or clearly visible seams, edges or fastenings. "
+        )
+    angle = None
+    if "looking at viewer" in raw_tags_set and (not multiple or "solo focus" in raw_tags_set):
+        gaze = raw_tags_set.intersection({"looking up", "looking down"})
+        if len(gaze) == 1:
+            angle = "above" if "looking up" in gaze else "below"
+    conflict = {"above": "from below", "below": "from above"}
+    if angle and conflict[angle] not in raw_tags_set:
+        gaze_direction = "up" if angle == "above" else "down"
+        final_check += (
+            f'Viewpoint: The viewer is {angle} the subject. Start the caption '
+            f'with the exact words "From {angle}," and describe the subject '
+            f'looking {gaze_direction} at the viewer. Keep this direction throughout. '
+        )
+    elif raw_tags_set.intersection({"pov", "from above", "from below", "looking up", "looking down"}):
+        final_check += (
+            "Open with the camera angle in plain words. Check foreshortening "
+            "and visible surfaces. Omit the angle if the evidence conflicts. "
         )
     short_rules.append(
         final_check + "Check the word count silently. Return only the new summary "

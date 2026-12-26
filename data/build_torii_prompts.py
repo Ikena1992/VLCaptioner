@@ -1,6 +1,7 @@
 from dataset_files import IMAGE_EXTENSIONS as SUPPORTED_EXTENSIONS, read_image_metadata
 from runtime_config import pipeline_images
 from source_tag_file import read_source_tags
+from year_tags import is_year_tag
 from pathlib import Path
 from contextlib import closing
 import sqlite3
@@ -96,7 +97,7 @@ def build_torii_prompts(
 
     filtered_tags = [
         t for t in raw_tags
-        if t.lower() not in artist_tags
+        if t.lower() not in artist_tags and not is_year_tag(t)
     ]
     tags_string = ', '.join(filtered_tags)
     if tags_string:

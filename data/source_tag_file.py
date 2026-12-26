@@ -47,10 +47,10 @@ def read_source_metadata(content):
     return value
 
 
-def format_source_record(row, *, include_metadata=True):
-    """Keep tag categories and post details separate from editable tags."""
-    columns = ("characters", "copyright", "artists", "general", "meta", "safety tags", "quality tag")
-    visible = ", ".join(row[key] for key in columns if row.get(key))
-    if include_metadata:
-        visible += "\n" + MARKER + json.dumps(row, ensure_ascii=False)
-    return visible + "\n"
+def format_source_tags(row):
+    """Write one readable tag line. Never serialize the source post."""
+    columns = ("characters", "copyright", "artists", "general", "meta",
+               "safety tags", "quality tag", "period", "year tag")
+    tags = (tag.strip() for key in columns
+            for tag in str(row.get(key) or "").replace("\n", ",").replace("\r", ",").split(","))
+    return ", ".join(dict.fromkeys(tag for tag in tags if tag)) + "\n"

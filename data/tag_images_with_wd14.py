@@ -1,7 +1,7 @@
 from file_io import atomic_write_text
 from dataset_files import IMAGE_EXTENSIONS, TXT_METADATA, read_csv_metadata
 from runtime_config import pipeline_images
-from source_tag_file import MARKER, read_source_tags, has_source_tags, split_source_record, format_source_record
+from source_tag_file import MARKER, read_source_tags, has_source_tags, split_source_record, format_source_tags
 import argparse
 import sys
 import os
@@ -403,7 +403,7 @@ def append_missing_tags(txt_path: Path, predicted_tags: list[str]) -> list[str]:
     from_csv = TXT_METADATA and not original_content.strip() and txt_path.with_suffix(".csv").is_file()
     if from_csv:
         # A first prediction must not mask a CSV-only image's original tags.
-        original_content = format_source_record(read_csv_metadata(txt_path))
+        original_content = format_source_tags(read_csv_metadata(txt_path))
     existing_tags = split_tags(original_content)
     existing_normalized = {normalize_tag_for_compare(tag) for tag in existing_tags}
     missing_tags = []

@@ -1,6 +1,11 @@
 """Year tag derived from a booru post's upload timestamp."""
 
 from datetime import datetime
+import re
+
+
+def is_year_tag(tag):
+    return re.fullmatch(r"year [0-9]{4}", tag.lower().replace("_", " ")) is not None
 
 
 def get_year_tag(created_at):

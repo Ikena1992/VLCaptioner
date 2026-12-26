@@ -1,5 +1,6 @@
 from runtime_config import pipeline_images
 from source_tag_file import read_source_tags
+from year_tags import is_year_tag
 import os
 import re
 import logging
@@ -250,7 +251,8 @@ def main():
     tags = [
         tag
         for tag in all_tags
-        if cache_tags.get(tag, 0 if tag.lower().replace(" ", "_") in LIGHTING_TAGS else 4) == 4
+        if not is_year_tag(tag)
+        and cache_tags.get(tag, 0 if tag.lower().replace(" ", "_") in LIGHTING_TAGS else 4) == 4
         and not wiki_cache_contains(tag)
     ]
 

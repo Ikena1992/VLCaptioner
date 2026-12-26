@@ -380,6 +380,20 @@ EXACT_CAPTION_TERMS |= ANATOMY_TERMS | frozenset({
 def build_detail_check(tags: set[str], multiple: bool) -> str:
     """Keep tag-specific requirements near the end of both caption tasks."""
     rules = []
+    upcoming = sorted(tag.removeprefix("imminent ") for tag in tags if tag.startswith("imminent "))
+    if upcoming:
+        rules.append(
+            "Explicitly describe the following as about to happen: "
+            + ", ".join(upcoming) + ". Describe the preparatory pose. "
+            "Do not invent contact, participants or off-frame details. "
+        )
+    unworn = sorted(tag.removeprefix("unworn ") for tag in tags if tag.startswith("unworn "))
+    if unworn:
+        rules.append(
+            "Include these unworn items even at the edge of the frame: "
+            + ", ".join(unworn) + ". Verify the shape of the garment before "
+            "giving its position or color. Do not identify it from dark fabric alone. "
+        )
     anatomy = sorted(ANATOMY_TERMS & tags)
     if anatomy:
         rules.append(

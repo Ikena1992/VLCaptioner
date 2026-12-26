@@ -145,7 +145,7 @@ reports also need regeneration to reflect the new tags.
 
 The lighting stage appends missing tags to the visible TXT list and leaves
 legacy CSVs untouched. If an image only has a CSV, the tagger copies the
-original tags and post details into the new TXT before adding predictions. Known
+original tags into the new TXT before adding predictions. Known
 lighting labels are categorized locally, including labels absent from Danbooru.
 Lighting tags then participate in tag generation and caption prompts. Existing
 completed captions and Torii reports still follow their usual reuse rules.
@@ -199,17 +199,13 @@ Each completed image has these companion files in `done/`:
 The `.tag` generator intentionally drops most booru meta tags. It includes
 only medium-related meta tags, such as `watercolor (medium)` and
 `traditional media`; resolution tags such as `highres` are not needed for
-training. A new booru lookup during captioning saves the visible tags on the
-first line of the source `.txt` file. A separate `# VLTagger metadata:` line
-preserves the original post fields and tag categories for later runs. Use
-`.tag` or `.combined` for training. Neither includes this metadata record.
-Keep the metadata record last. Place edits above it, using commas or newlines
-to separate tags. A quality tag in the visible list takes priority over a
-quality label derived from the post score. Malformed metadata records cause
-the affected image to be skipped for repair and retry.
-
-Plain TXT files still work, but missing post details such as upload dates
-may require a new booru lookup.
+training. A booru lookup writes one comma-separated line of tags to the
+source `.txt`. The existing category database helps identify characters,
+artists and series on later runs. Period and year tags preserve upload
+timing when available. The year setting controls whether the year appears
+in `.tag` and `.combined`. A quality tag in the source takes priority over
+a label derived from the post score. Older TXT metadata records remain
+readable.
 
 Generated captions can contain errors and benefit from review before training.
 

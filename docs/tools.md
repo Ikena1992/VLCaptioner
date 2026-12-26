@@ -59,11 +59,9 @@ launches `data/GUI.pyw` using the installed Python environment.
    waits for cancellation and cleanup.
 
 Original image files are saved in `images/` as `<md5>.<original extension>`.
-Each new `<md5>.txt` contains readable tags on the first line and a
-`# VLTagger metadata:` record with tag categories and post details on the
-second line. The captioner reads both directly. Gelbooru categories use
-the shared tag cache and API. Downloads preserve existing nonempty TXT
-files and leave legacy CSVs untouched. No new CSV is created.
+Each new `<md5>.txt` contains one line of comma-separated tags.
+The downloader uses the existing tag category database and preserves
+nonempty TXT files and legacy CSVs. It creates no CSV files.
 
 The downloader remembers all rows and the blacklist when starting downloads
 or closing the window, and restores them on reopening. Settings are stored
@@ -271,8 +269,8 @@ cache miss or bypass needs inference. Cached outputs can be restored without a
 model check. `OLLAMA_MODEL=auto` still queries Ollama to identify the model.
 
 Tag lookup searches Danbooru first, then Gelbooru when no matching post is found.
-Both use the MD5 in the image filename. Gelbooru results retain tag categories,
-rating, score, post ID, and original source URL. The metadata field `source` is `gelbooru`.
+Both use the MD5 in the image filename. Both sources supply tags, ratings
+and scores. The TXT file omits raw scores, post IDs, URLs and JSON.
 The optional year tag uses the matched post's upload year and is omitted when
 the source has no usable date. The pipeline does not generate aesthetic score
 tags such as `score_1` through `score_9`; post scores only determine quality

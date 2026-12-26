@@ -12,7 +12,9 @@ from tqdm import tqdm
 from danbooru_client import danbooru_get
 from gelbooru_client import lookup_gelbooru
 from year_tags import get_year_tag
-from source_tag_file import has_source_tags, format_source_record
+from source_tag_file import has_source_tags, format_source_tags
+from danbooru_cache import TagCategoryCache
+from functools import lru_cache
 from image_failures import is_skipped, skip_image
 
 # ---------------- CONFIG ----------------
@@ -52,9 +54,14 @@ def atomic_write(path, write):
     """Write source tags with the historical CSV/newline settings."""
     shared_atomic_write(path, write, newline="", prefix=".source-tags-")
 
+@lru_cache(maxsize=1)
+def category_store():
+    return TagCategoryCache(Path(SCRIPT_DIR) / "caches" / "cache_tags.sqlite3")
+
+
 def save_tags(md5_hash, tags, overwrite_existing_txt=False, image_folder=None, *,
               txt_metadata=None, legacy_folder=None):
-    """Write source tags and preserve booru fields across restarts."""
+    """Write plain tags and keep tag types in the existing category database."""
     folder = IMAGE_FOLDER if image_folder is None else image_folder
     if txt_metadata is None:
         txt_metadata = TXT_METADATA
@@ -91,7 +98,15 @@ def save_tags(md5_hash, tags, overwrite_existing_txt=False, image_folder=None, *
         row.update({key: value for key, value in old.items() if key and value})
     row["quality tag"] = get_quality_tag(row.get("score"), row.get("rating")) or normalize_quality_tag(row["quality tag"])
     if write_txt:
-        content = format_source_record(row, include_metadata=txt_metadata)
+        if txt_metadata:
+            # Only learn from the API, never from user-edited legacy fields.
+            category_store().add_missing_categories(
+                (tag, category)
+                for key, category in (("characters", 4), ("copyright", 3), ("artists", 1),
+                                      ("meta", 5), ("general", 0))
+                for tag in str(tags.get(key) or "").split()
+            )
+        content = format_source_tags(row)
         atomic_write(txt_path, lambda handle: handle.write(content))
     if txt_metadata:
         return

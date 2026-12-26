@@ -72,6 +72,16 @@ class TagCategoryCache:
                 (normalize_cache_key(tag), category),
             )
 
+    def add_missing_categories(self, categories):
+        """Learn tag types in one transaction without replacing known categories."""
+        with closing(sqlite3.connect(self.database_path)) as database, database:
+            database.executemany(
+                "INSERT INTO tag_categories(tag, category) VALUES (?, ?) "
+                "ON CONFLICT(tag) DO UPDATE SET category=excluded.category "
+                "WHERE tag_categories.category IS NULL",
+                ((normalize_cache_key(tag), category) for tag, category in categories),
+            )
+
     def pop(self, tag: str, default=None):
         value = self.get(tag, default)
         with closing(sqlite3.connect(self.database_path)) as database, database:

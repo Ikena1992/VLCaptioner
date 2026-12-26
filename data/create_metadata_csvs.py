@@ -11,6 +11,7 @@ from danbooru_client import danbooru_get
 from danbooru_cache import TagCategoryCache
 from source_tag_file import read_source_tags, read_source_metadata
 from lighting_tags import LIGHTING_TAGS
+from year_tags import is_year_tag
 
 # Paths
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -194,6 +195,7 @@ def tags_to_csv_row(md5_name, tags, metadata=None):
     quality = []
     safety_tags = []
     period_tags = []
+    year_tag = ""
     known_categories = {}
     if metadata:
         for column, category in (("general", 0), ("artists", 1), ("copyright", 3),
@@ -210,6 +212,10 @@ def tags_to_csv_row(md5_name, tags, metadata=None):
             continue
         seen.add(key)
         normalized_tag = tag.strip().lower().replace("_", " ")
+
+        if is_year_tag(normalized_tag):
+            year_tag = normalized_tag
+            continue
 
         category = known_categories.get(key)
         if category is None and is_quality_tag(tag):
@@ -254,7 +260,7 @@ def tags_to_csv_row(md5_name, tags, metadata=None):
         "score": "",
         "quality tag": ", ".join(quality),
         "created_at": "",
-        "year tag": "",
+        "year tag": year_tag,
     }
 
 
@@ -270,7 +276,7 @@ def metadata_from_text(stem, content, metadata=None):
     metadata = metadata or {}
     row = tags_to_csv_row(stem, tags, metadata)
     for key in CSV_FIELDNAMES:
-        if key not in TAG_COLUMNS and key != "md5":
+        if key not in TAG_COLUMNS and key != "md5" and not row[key]:
             value = metadata.get(key, metadata.get(key.replace("_", " "), ""))
             row[key] = "" if value is None else str(value)
     # Booru fetches intentionally omit the period from the visible list.
