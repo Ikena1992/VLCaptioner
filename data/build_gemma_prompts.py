@@ -428,7 +428,8 @@ def build_caption_prompts(
         )
 
     common_rules.append(
-        "Check for writing even without a text tag. Follow the caption task "
+        "Mention writing only when it is visible. If there is none, omit "
+        "the topic entirely. Follow the caption task "
         "for how much to include. Quote only legible words in their original "
         "script and spelling. Exclude watermarks, copyright and artist credits. "
         "Describe the viewpoint independently of gaze. Verify left and right "
@@ -483,7 +484,7 @@ def build_caption_prompts(
     short_rules.append(
         "Condense the long caption in fresh words. Keep the same actor, "
         "recipient and hand type for each contact unless the image clearly "
-        "contradicts them. Omit an uncertain contact. Open with the named "
+        "contradicts them. Omit an uncertain contact. Open with the "
         "viewpoint, subject by name if known, pose and main action. Keep defining "
         "anatomical details with their owner. Spend the word budget first on "
         "visual facts: distinctive features, expression, important objects, "
@@ -492,6 +493,9 @@ def build_caption_prompts(
         "only a few exact words. Use complete sentences. "
     )
 
+    incidental_markings = not has_text and bool(
+        raw_tags_set.intersection({"holding gun", "holding shield"})
+    )
     long_rules = [
         "Write a thorough, detailed description of the full scene in natural "
         "paragraphs. Include all supported details useful for reconstructing "
@@ -522,6 +526,8 @@ def build_caption_prompts(
         "Retain specific anatomy, actions, contact, fluids and related "
         "objects established by the tags or clearly visible in the frame. "
         "A report alone cannot establish a detail. ",
+        "Describe equipment markings by location and appearance only. "
+        if incidental_markings else
         "Transcribe legible scene text and dialogue exactly, preserving "
         "punctuation, original line breaks and reading order. Describe each "
         "block's position, color and typography. Never guess unreadable text. ",
@@ -535,18 +541,158 @@ def build_caption_prompts(
         "colors in blurred backgrounds without naming an unrecognizable place. "
     )
     final_check = build_detail_check(raw_tags_set, multiple)
+    if "holding gun" in raw_tags_set:
+        final_check += (
+            "Locate the gripping hand relative to the trigger guard. Use "
+            "plain terms for uncertain parts. Describe the gun's direction in the "
+            "frame and whether it projects toward the viewer. "
+        )
+    if "trigger discipline" in raw_tags_set:
+        final_check += (
+            "Check the index finger separately from the curled fingers. If it "
+            "lies straight along the frame outside the trigger guard, describe "
+            "that visible placement in plain language. "
+        )
+    if incidental_markings:
+        final_check += (
+            "Describe equipment markings by their location, shape and color. "
+            "Do not spell out incidental labels or stencils on weapons and "
+            "shields. Remove any such transcriptions from the final caption. "
+        )
+    if "shield" in raw_tags_set and "sparks" in raw_tags_set:
+        final_check += (
+            "Locate each distinct burst of sparks relative to the shield edges. "
+            "Distinguish bright streaks from surface scratches and drifting debris. "
+        )
+    if "arm support" in raw_tags_set:
+        final_check += (
+            "Identify the visible palm or forearm bearing weight and name its "
+            "supporting surface. Stop tracing the other arm where it disappears. "
+            "Only place a hand behind the head if it is visible there. "
+        )
+    if "licking lips" in raw_tags_set:
+        final_check += (
+            "Check how much of the tongue is visible and where it touches "
+            "the lip. A small tip at one corner can accompany a closed smile. "
+        )
+    if "pov" in raw_tags_set and multiple:
+        final_check += (
+            "Trace arms entering from the frame edges separately from the visible "
+            "subject's arms. Pair each hand with its actual contact or grip. "
+            "Keep these roles consistent even when sleeves match. "
+        )
+    if any(tag.startswith("unworn ") or " around one leg" in tag for tag in raw_tags_set):
+        final_check += (
+            "Check where each garment actually sits. Distinguish worn items "
+            "from those held in a hand or slipped down around a limb. "
+        )
+    if "on table" in raw_tags_set:
+        final_check += (
+            "The subject is tagged as on a table. When the flat surface is "
+            "supported by a table base, name it as a table in the opening "
+            "sentence and use that term consistently, even near seating. "
+        )
+    if "spill" in raw_tags_set:
+        final_check += (
+            "Group nearby objects by the surface supporting them. Trace spills "
+            "to their visible source and distinguish upright from fallen items. "
+        )
+    if "?" in raw_tags_set or "!" in raw_tags_set:
+        final_check += (
+            "Describe visible floating punctuation by shape and position in "
+            "the prose. Do not turn it into spoken dialogue. "
+        )
     if "pov" in raw_tags_set:
         final_check += (
             "The viewpoint participant may be entirely off frame. Describe "
             "ambiguous foreground shapes by color only. "
         )
-    if raw_tags_set.intersection({"multicolored hair", "two-tone hair", "split-color hair"}):
+    if "gradient hair" in raw_tags_set:
+        final_check += (
+            "Trace the same locks from roots to tips. Name the starting and "
+            "ending colors and where they blend. Keep the gradient in the "
+            "short description. Check ties and ribbons against the visible "
+            "strands rather than assuming a second color on the opposite side. "
+        )
+    elif raw_tags_set.intersection({"multicolored hair", "two-tone hair", "split-color hair"}):
         final_check += (
             "For split hair, inspect the roots and bangs from the left edge "
             "of the picture to the right. Name the color on the viewer's "
             "left first, then the viewer's right. Match ornaments to the "
             "strand beneath them. Trace loose hair across shoulders and arms "
             "before calling a strip of color a sleeve or strap. "
+        )
+    if "gradient eyes" in raw_tags_set:
+        final_check += (
+            "Describe the color transition inside the irises separately "
+            "from the pupil color and reflected highlights. "
+        )
+    if "solo focus" in raw_tags_set and multiple:
+        final_check += (
+            "Specify where the other figure is cropped. Describe the main "
+            "subject's line of sight toward the visible part of that figure. "
+            "Trace garment layers to their collars, cuffs and fasteners. "
+            "A highlighted droplet on a cheek does not establish drooling. "
+        )
+    if "shirt lift" in raw_tags_set:
+        final_check += (
+            "Include the raised shirt in both captions. Identify the lifted "
+            "hem and which layers move together. Do not infer a separate vest "
+            "from contrasting trim. State who lifts it only if clear. "
+        )
+    if "erection" in raw_tags_set:
+        final_check += (
+            "Check the direction from base to tip against the frame edges. "
+            "Use rises for an upward orientation, extends for a horizontal "
+            "one. If direction is unclear describe position alone. "
+        )
+    if "top-down bottom-up" in raw_tags_set:
+        final_check += (
+            "This is a body pose, not a camera direction. Describe the head "
+            "and shoulders low against the support and the hips raised above "
+            "them. Check which parts touch the surface and which are suspended. "
+            "Trace each leg from the hip to the frame edge and each arm from "
+            "shoulder to hand. Preserve the raised hips and limb placement in "
+            "both lengths. Do not copy the pose tag literally. "
+            "Use the room geometry to judge camera height. A surface seen "
+            "edge-on at the bottom with ceiling fixtures above usually indicates "
+            "a low viewpoint. Keep the same viewpoint in the summary. "
+            "Describe each point of support separately. "
+        )
+    if "upper body" in raw_tags_set:
+        final_check += (
+            "Start with the subject's gesture or expression. Use natural "
+            "framing terms like chest-up when accurate. Check "
+            "each hand separately: what passes between the fingers, where "
+            "the fingertips rest and how each hand relates to the face. "
+            "Check the actual mouth line and iris patterns. Omit tiny marks "
+            "unless clearly identifiable. "
+        )
+    if raw_tags_set.intersection({"upper body", "portrait", "face", "close-up"}) and not any(
+        "mole" in tag.split() or "beauty mark" in tag for tag in raw_tags_set
+    ):
+        final_check += (
+            "Locate the nose along the face's own centerline between the eyes "
+            "and mouth, accounting for head tilt. A single dot or short stroke "
+            "there often represents the nose. Do not invent a mole from that "
+            "mark, blush hatching or a small shadow. Omit stylized nose strokes "
+            "instead of describing them as separate facial marks. "
+        )
+    if "hairclip" in raw_tags_set and any(t.endswith("piercing") for t in raw_tags_set):
+        final_check += (
+            "Separate hair clips fastened across strands from piercings anchored "
+            "in skin or cartilage. Check the attachment point before naming each. "
+        )
+    if "hair ornament" in raw_tags_set:
+        final_check += (
+            "Count distinct ornament pieces, trace their connection and "
+            "describe their shapes, colors and placement relative to the hair. "
+        )
+    if "closed mouth" in raw_tags_set:
+        final_check += (
+            "Describe the closed lips in the expression sentence. A tiny "
+            "highlight along the lip line is not evidence of teeth or parted "
+            "lips. "
         )
     if raw_tags_set.intersection({"smile", "open mouth", "teeth", "tongue out"}):
         final_check += (
@@ -556,8 +702,26 @@ def build_caption_prompts(
     eye_colors = sorted(tag for tag in raw_tags_set if tag.endswith(" eyes") and
                         tag.split()[0] in {"red", "orange", "yellow", "green", "blue", "purple",
                                             "pink", "brown", "black", "grey", "white"})
-    if eye_colors:
+    if "heterochromia" in raw_tags_set and len(eye_colors) > 1:
+        final_check += (
+            "Match the different iris colors to the visible eyes from the "
+            "viewer's left to right. State explicitly that sides are from "
+            "the viewer's perspective in either length. "
+        )
+    elif len(eye_colors) > 1:
+        final_check += (
+            "Several iris colors are tagged. Match each visible iris to the "
+            "image, allowing for gradients. Do not assign colors to hidden eyes. "
+        )
+    elif eye_colors:
         final_check += "Keep the tagged iris color: " + ", ".join(eye_colors) + ". "
+    if "looking back" in raw_tags_set:
+        final_check += (
+            "Trace the turned head separately from the shoulders. Follow the "
+            "forearms to their support and distinguish resting on furniture "
+            "from reaching behind the head. Check hair ties on both sides "
+            "before naming the hairstyle. "
+        )
     if "smartphone" in raw_tags_set:
         final_check += (
             "Check the phone orientation and visible screen layout, including "
@@ -638,6 +802,11 @@ def build_caption_prompts(
             "Open with the camera angle in plain words. Check foreshortening "
             "and visible surfaces. Omit the angle if the evidence conflicts. "
         )
+    final_check += (
+        "Describe only what is present. For a plain background, stop after "
+        "its color and shading. Never add a list of missing objects, text, "
+        "logos or other elements. Silently delete any such clause. "
+    )
     short_rules.append(
         final_check + "Check the word count silently. Return only the new summary "
         "in at most 85 words, followed by END_CAPTION."
@@ -665,6 +834,28 @@ def separate_bag_claims(report: str) -> str:
     )
 
 
+def source_visual_cues(image_path: Path, tags: list[str]) -> list[str]:
+    """Recover only visual cues that training-tag cleanup intentionally drops."""
+    source = image_path.with_suffix(".txt")
+    if not source.is_file():
+        return []
+    visible = read_source_tags(source.read_text(encoding="utf-8-sig"))
+    hints = {normalize_tag(tag) for tag in visible.split(",")}
+    present = {normalize_tag(tag) for tag in tags}
+    cues = []
+    if "solo" in present and "closed mouth" in hints and (present | hints).isdisjoint(
+        {"open mouth", "parted lips", "tongue out", "teeth", "grin", "upper teeth only"}
+    ):
+        cues.append("closed mouth")
+    if "teeth" in present and "closed mouth" not in present:
+        cues.append("upper teeth only")
+    if "spread legs" in present and "legs together" not in present:
+        cues.append("wide spread legs")
+    if any(tag.endswith(" background") for tag in present):
+        cues.append("gradient background")
+    return [cue for cue in cues if cue in hints and cue not in present]
+
+
 def build_gemma_prompts(
     image_path: Path,
     char_explanations: dict[str, str],
@@ -689,8 +880,9 @@ def build_gemma_prompts(
             if t.strip()
         ]
 
-    # Training tags are shuffled; prompt order must stay stable for cache reuse.
-    if tag_file.suffix == ".tag":
+    if tag_file.suffix == ".tag" and raw_tags:
+        raw_tags.extend(source_visual_cues(image_path, raw_tags))
+        # Training tags are shuffled. Keep prompt order stable for cache reuse.
         raw_tags.sort(key=str.casefold)
 
     if not raw_tags and not torii_content:

@@ -68,8 +68,32 @@ _CLOSING_COMMENTARY = re.compile(
 )
 
 
+# Match only generic absence commentary, leaving scene-specific negatives
+# (e.g. "a sign with no lettering on its back") and quoted dialogue intact.
+_ABSENT_ITEMS = (
+    r"(?:(?:other|visible|additional|legible) )*"
+    r"(?:text|writing|lettering|logos?|watermarks?|objects?|elements?|props?)"
+)
+_ABSENT_LIST = _ABSENT_ITEMS + rf"(?:(?:, |,? (?:or|and) ){_ABSENT_ITEMS})*"
+_ABSENCE_COMMENT = re.compile(
+    rf'(?P<quote>"[^"]*"|“[^”]*”|‘[^’]*’)|'
+    rf'(?P<sentence>(?:^|(?<=[.!?]) )(?:there (?:is|are) )?no {_ABSENT_LIST}'
+    rf'(?:(?: is| are)? (?:visible|present|shown|depicted|seen))?'
+    rf'(?: (?:in the (?:background|image|scene|frame)|anywhere))?\.(?= |$))|'
+    rf'(?P<clause>,? (?:with no|without(?: any)?) {_ABSENT_LIST}'
+    rf'(?: (?:visible|present|shown))?(?=\.(?: |$)|$))',
+    re.IGNORECASE,
+)
+
+
+def omit_absence_commentary(text):
+    return _ABSENCE_COMMENT.sub(lambda m: m.group("quote") or "", text).strip()
+
+
 def validate_caption(text, kind, payload=None, *, prompt="", reference=""):
     normalized = normalize_caption_output(text)
+    if prompt and kind in {"long", "short"}:
+        normalized = omit_absence_commentary(normalized)
     issues = caption_text_issues(normalized, f".{kind}")
     if not normalized:
         issues = [f"{kind.capitalize()} caption was empty after normalization"]
