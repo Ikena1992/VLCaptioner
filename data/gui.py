@@ -236,21 +236,21 @@ class PipelineGUI:
             "When off, the refiner ignores saved Torii reports.",
         )
         defaults = refiner_defaults()
-        self.refiner_thinking = tk.BooleanVar(value=defaults["refiner_thinking"])
+        self.refiner_thinking = tk.BooleanVar(value=True)
         self.add_advanced_option("Enable refiner thinking", self.refiner_thinking,
                                  "Enable model reasoning for refinement and JSON. May take longer.")
         self.refiner_json = tk.BooleanVar(value=defaults["refiner_json"])
         self.add_advanced_option("Create .json files", self.refiner_json,
                                  "Generate MOSS layout JSON with scene summary, elements, text and bounding boxes. Cache bypass also regenerates existing JSON files.")
-        self.overwrite_caption_cache = tk.BooleanVar()
+        self.overwrite_caption_cache = tk.BooleanVar(value=True)
         self.add_advanced_option(
             "Bypass refinement caption cache", self.overwrite_caption_cache,
             "Bypass .long, .short and JSON caches. With JSON creation enabled, also regenerate existing JSON files. To replace completed long/short captions, enable the option below. When enabled, Torii reuses existing reports.",
         )
-        self.overwrite_caption_files = tk.BooleanVar(value=False)
+        self.overwrite_caption_files = tk.BooleanVar(value=True)
         self.add_advanced_option(
             "Overwrite existing .long and .short files", self.overwrite_caption_files,
-            "Replace existing caption files. Enable cache bypass too for fresh model output; otherwise matching cached captions may be reused.",
+            "Replace existing .long and .short caption files in the images folder. When this option is off, the captioner uses the existing files for images with both captions.",
         )
         self.add_year_tag = tk.BooleanVar(value=False)
         self.add_advanced_option(

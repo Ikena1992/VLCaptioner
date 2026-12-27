@@ -6,10 +6,14 @@
 
 ### Refiner thinking and layout JSON prompts
 
-Options includes **Enable refiner thinking** and **Create .json files**.
-Both default to off. Set `REFINER_THINKING=true` or `REFINER_JSON=true` in
-`config.txt` to change command-line and first-launch GUI defaults. Later GUI
-launches restore the saved selections.
+Without saved settings, the GUI enables **Enable refiner thinking**,
+**Bypass refinement caption cache**, and **Overwrite existing .long and .short files**.
+This regenerates existing captions in the `images` folder. Saved selections
+take precedence on later launches.
+
+`REFINER_THINKING` in `config.txt` controls the command-line default.
+`REFINER_JSON` sets the command-line and first-launch GUI default for
+**Create .json files**, which is off by default.
 The pipeline runner and refiner script also accept `--refiner-thinking`,
 `--no-refiner-thinking`, `--refiner-json`, and `--no-refiner-json` overrides.
 Thinking applies only to the refiner, requires model support, and can increase
