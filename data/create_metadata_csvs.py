@@ -7,7 +7,7 @@ from image_failures import is_skipped, skip_image
 import logging
 from functools import lru_cache
 from tqdm import tqdm
-from danbooru_client import danbooru_get
+from danbooru_client import category_from_response, danbooru_get
 from danbooru_cache import TagCategoryCache
 from source_tag_file import read_source_tags, read_source_metadata
 from lighting_tags import LIGHTING_TAGS
@@ -121,12 +121,6 @@ def get_tag_category(tag):
     if cache_key in LIGHTING_TAGS:
         return 0
 
-    # Older versions cached failed requests as None. Remove those entries so
-    # this run can retry the API instead of treating them as known categories.
-    tag_cache.pop(cache_key, None)
-    if tag != cache_key:
-        tag_cache.pop(tag, None)
-
     try:
         with danbooru_get(
             "https://danbooru.donmai.us/tags.json",
@@ -138,12 +132,12 @@ def get_tag_category(tag):
                 logger.warning("Category lookup failed for %r: HTTP %s", tag, response.status_code)
                 return None
             data = response.json()
-        if not data or "category" not in data[0]:
+        category = category_from_response(data)
+        if category is None:
             logger.warning("Category lookup returned no usable result for %r", tag)
             return None
 
         # 0 = general, 1 = artist, 3 = copyright, 4 = character, 5 = meta.
-        category = data[0]["category"]
         tag_cache[cache_key] = category
         return category
 

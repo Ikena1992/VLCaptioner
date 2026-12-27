@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from caption_terminology import unsupported_skin_shine
-from file_io import file_hash, atomic_write_text, read_optional_bytes, rollback_sidecar
-from dataset_files import TXT_METADATA, has_image_metadata
-from dataset_files import IMAGE_EXTENSIONS as SUPPORTED_EXTENSIONS, companion_paths, read_image_metadata, read_optional_text
+from file_io import file_hash, file_signature, atomic_write_text, read_optional_bytes, rollback_sidecar
+from dataset_files import (
+    TXT_METADATA, companion_paths, has_image_metadata, iter_images,
+    read_image_metadata, read_optional_text,
+)
 
 from runtime_config import load_bool, pipeline_images
 from image_failures import is_skipped, skip_image
@@ -13,7 +15,9 @@ from image_failures import is_skipped, skip_image
 import argparse
 import hashlib
 import json
+from functools import cached_property
 from importlib import import_module
+import os
 import random
 import re
 import sqlite3
@@ -194,8 +198,56 @@ def caption_cache_key(image_path, caption_kind, model, prompt):
                       canonical_cache_prompt(prompt))
 
 
-def get_cached_caption(image_path, caption_kind, model, prompt, cache_path=CAPTION_CACHE):
-    image_digest = file_hash(image_path)
+class _RefinementImage:
+    """Share one lazy digest across the outputs of a single refinement."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.identity = self._identity()
+        self._digest = None
+        self._published = []
+
+    def _identity(self):
+        try:
+            return file_signature(self.path)
+        except FileNotFoundError:
+            return None
+
+    @cached_property
+    def artist_names(self):
+        return load_artist_names(self.path)
+
+    def check(self):
+        if self._identity() != self.identity:
+            # A checkpoint or pair written before the next request belongs to
+            # the previous image. Keep unrelated user edits to those files.
+            while self._published:
+                path, published, previous = self._published.pop()
+                rollback_sidecar(path, published, previous)
+            raise ValueError("Image changed during refinement. Retry the image.")
+
+    def digest(self):
+        self.check()
+        if self._digest is None:
+            self._digest = file_hash(self.path)
+            self.check()
+        return self._digest
+
+    def write_caption(self, path, text, *, newline=None):
+        self.check()
+        previous = read_optional_bytes(path)
+        atomic_write_text(path, text, newline=newline)
+        return self.record_output(path, text, previous, newline)
+
+    def record_output(self, path, text, previous, newline=None):
+        published = text.replace("\n", newline or os.linesep).encode()
+        self._published.append((path, published, previous))
+        self.check()
+        return published, previous
+
+
+def get_cached_caption(image_path, caption_kind, model, prompt, cache_path=CAPTION_CACHE, *, _snapshot=None):
+    image_digest = (_snapshot or _RefinementImage(image_path)).digest()
     canonical = canonical_cache_prompt(prompt)
     database = sqlite3.connect(cache_path)
     try:
@@ -233,7 +285,7 @@ def get_cached_caption(image_path, caption_kind, model, prompt, cache_path=CAPTI
     return row[0] if row else None
 
 
-def save_cached_caption(image_path, caption_kind, model, prompt, caption, cache_path=CAPTION_CACHE):
+def save_cached_caption(image_path, caption_kind, model, prompt, caption, cache_path=CAPTION_CACHE, *, _snapshot=None):
     if caption_kind == "json":
         from PIL import Image, ImageOps
         from refiner_json import validate_json
@@ -242,7 +294,7 @@ def save_cached_caption(image_path, caption_kind, model, prompt, caption, cache_
         caption = validate_json(caption, width, height)
     else:
         caption = validate_caption(caption, caption_kind, prompt=prompt)
-    image_digest = file_hash(image_path)
+    image_digest = (_snapshot or _RefinementImage(image_path)).digest()
     database = sqlite3.connect(cache_path)
     try:
         database.execute(
@@ -318,7 +370,7 @@ def strip_artist_prefix(caption, artist_names=()):
         caption = caption[match.end():]
 
 
-def write_result(image_path, short_text, long_text, artist_names=None, preserve_existing_long=False):
+def write_result(image_path, short_text, long_text, artist_names=None, preserve_existing_long=False, *, _snapshot=None):
     """Write both results; the SQLite request cache is managed separately."""
     short_text = normalize_caption_output(short_text)
     long_text = normalize_caption_output(long_text)
@@ -328,20 +380,19 @@ def write_result(image_path, short_text, long_text, artist_names=None, preserve_
     short_text = add_artist_prefix(short_text, artist_names)
     long_text = add_artist_prefix(long_text, artist_names)
     short_path = image_path.with_suffix(".short")
-    previous = None if preserve_existing_long else read_optional_bytes(short_path)
-    published = short_text + "\n"
-    atomic_write_text(short_path, published, newline="\n")
+    image = _snapshot or _RefinementImage(image_path)
+    published, previous = image.write_caption(short_path, short_text + "\n", newline="\n")
     if not preserve_existing_long:
         try:
-            atomic_write_text(image_path.with_suffix(".long"), long_text + "\n")
+            image.write_caption(image_path.with_suffix(".long"), long_text + "\n")
         except BaseException:
-            rollback_sidecar(short_path, published.encode(), previous)
+            rollback_sidecar(short_path, published, previous)
             raise
 
 
-def ordered_images(parquet_captions):
+def ordered_images(parquet_captions, images=None):
     return sorted(
-        (path for path in IMAGES_DIR.iterdir() if path.suffix.lower() in SUPPORTED_EXTENSIONS),
+        iter_images(IMAGES_DIR) if images is None else images,
         key=lambda image: (image.stem.lower() not in parquet_captions, image.name.lower()),
     )
 
@@ -366,8 +417,7 @@ def discover_images(prompt_builder, parquet_captions, overwrite_caption_cache=Fa
                 not overwrite_caption_files
                 and all(read_optional_text(path) for path in (short_path, long_path))
             )
-            if prepare_tags is not None:
-                prepare_tags(image)
+            metadata = prepare_tags(image) if prepare_tags is not None else None
             uses_parquet = image.stem.lower() in parquet_captions
             needs_json = create_json and (overwrite_caption_cache or not image.with_suffix(".json").exists())
         except Exception as error:
@@ -382,7 +432,8 @@ def discover_images(prompt_builder, parquet_captions, overwrite_caption_cache=Fa
             if not complete or uses_parquet:
                 torii_output = "" if uses_parquet or not use_torii else read_optional_text(image.with_suffix(".toriiOutput"))
                 built = prompt_builder.build_gemma_prompts(
-                    image, references["characters"], references["wiki"], torii_output
+                    image, references["characters"], references["wiki"], torii_output,
+                    metadata=metadata,
                 )
                 if built and uses_parquet:
                     parquet_cache_prompts[image] = built["long"]
@@ -412,8 +463,9 @@ def cache_parquet_long_captions(
     cached = 0
     for image_path, prompt in cache_prompts.items():
         try:
+            image = _RefinementImage(image_path)
             if not overwrite and get_cached_caption(
-                image_path, "long", model, prompt, cache_path
+                image_path, "long", model, prompt, cache_path, _snapshot=image
             ):
                 continue
             save_cached_caption(
@@ -423,6 +475,7 @@ def cache_parquet_long_captions(
                 prompt,
                 parquet_captions[image_path.stem.lower()],
                 cache_path,
+                _snapshot=image,
             )
             cached += 1
         except CaptionReviewError as error:
@@ -433,45 +486,41 @@ def cache_parquet_long_captions(
 
 
 def refiner_request(client, model, prompt, image_path, options, thinking=False,
-                    response_format=None):
+                    response_format=None, *, _snapshot=None):
     """Give reasoning a second budget when it consumes the first generation."""
     kwargs = {"think": thinking}
     if response_format is not None:
         kwargs["response_format"] = response_format
-    text, payload = client.chat(model, prompt, image_path, options, **kwargs)
+
+    def request(budget):
+        try:
+            return client.chat(model, prompt, image_path, budget, **kwargs)
+        finally:
+            if _snapshot is not None:
+                _snapshot.check()
+
+    text, payload = request(options)
     if thinking and (payload.get("done_reason") == "length" or not text.strip()):
         tqdm.write(f"Retrying {image_path.name}: thinking returned no final answer or exhausted the token budget")
-        text, payload = client.chat(model, prompt, image_path,
-                                   {**options, "num_predict": options["num_predict"] * 2},
-                                   **kwargs)
+        text, payload = request({**options, "num_predict": options["num_predict"] * 2})
     return text, payload
 
 
 def generate_json_sidecar(client, image_path, model, thinking=False,
                           overwrite_caption_cache=False,
                           context_size=DEFAULT_CAPTION_CONTEXT_SIZE,
-                          cache_path=CAPTION_CACHE):
+                          cache_path=CAPTION_CACHE, *, _snapshot=None):
     from refiner_json import PROMPT, validate_json, compile_layout, write_sidecar
     destination = image_path.with_suffix(".json")
     if destination.exists() and not overwrite_caption_cache:
         return
-    # Reject edits/replacements during inference rather than associating a
-    # previous preview's coordinates with a new image or cache identity.
-    def image_identity():
-        stat = image_path.stat()
-        return stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino
-
-    identity = image_identity()
-
-    def ensure_same_image():
-        if image_identity() != identity:
-            raise ValueError("Image changed during layout generation; retry the image")
+    source = _snapshot or _RefinementImage(image_path)
 
     from PIL import Image, ImageOps
     with Image.open(image_path) as image:
         width, height = ImageOps.exif_transpose(image).size
     reference_path = image_path.with_suffix(".long")
-    reference = (caption_reference(reference_path.read_text(encoding="utf-8-sig"), load_artist_names(image_path))
+    reference = (caption_reference(reference_path.read_text(encoding="utf-8-sig"), source.artist_names)
                  if reference_path.exists() else "")
     with OllamaClient.inference_image(image_path) as preview:
         preview_size = preview.size
@@ -482,8 +531,11 @@ def generate_json_sidecar(client, image_path, model, thinking=False,
     prompt += "Coordinate recipe: preview-to-original-v2-exact-edges. Return all boxes in preview pixels.\n"
     prompt += "Original caption reference:\n" + reference
     prompt += f"\nRefiner thinking mode: {thinking}"
-    ensure_same_image()
-    cached = None if overwrite_caption_cache else get_cached_caption(image_path, "json", model, prompt, cache_path)
+    source.check()
+    cached = None if overwrite_caption_cache else get_cached_caption(
+        image_path, "json", model, prompt, cache_path, _snapshot=source
+    )
+    source.check()
     text = None
     if cached:
         try:
@@ -497,8 +549,7 @@ def generate_json_sidecar(client, image_path, model, thinking=False,
         for attempt in range(2):
             raw, payload = refiner_request(client, model, request_prompt, image_path,
                 {"temperature": 0.0, "num_predict": 16384 if thinking else 8192, "num_ctx": context_size},
-                thinking=thinking, response_format="json")
-            ensure_same_image()
+                thinking=thinking, response_format="json", _snapshot=source)
             try:
                 if payload.get("done_reason") == "length":
                     raise ValueError("Truncated refiner JSON")
@@ -508,10 +559,13 @@ def generate_json_sidecar(client, image_path, model, thinking=False,
                 if attempt:
                     raise
                 request_prompt = prompt + f"\nPrevious output was invalid: {error}. Return a complete corrected JSON object."
-        ensure_same_image()
-        save_cached_caption(image_path, "json", model, prompt, text, cache_path)
-    ensure_same_image()
-    write_sidecar(destination, text, overwrite=overwrite_caption_cache)
+        save_cached_caption(image_path, "json", model, prompt, text, cache_path, _snapshot=source)
+    source.check()
+    previous = read_optional_bytes(destination) if overwrite_caption_cache else None
+    if write_sidecar(destination, text, overwrite=overwrite_caption_cache):
+        source.record_output(destination, text + "\n", previous)
+    else:
+        source.check()
 
 
 def generate_caption(
@@ -525,11 +579,14 @@ def generate_caption(
     cache_path=CAPTION_CACHE,
     context_size=DEFAULT_CAPTION_CONTEXT_SIZE,
     thinking=False,
+    *,
+    _snapshot=None,
 ):
+    source = _snapshot or _RefinementImage(image_path)
     prompt = prompts[image_path][kind]
     reference = ""
     if kind == "short" and long_caption:
-        reference = caption_reference(long_caption, load_artist_names(image_path))
+        reference = caption_reference(long_caption, source.artist_names)
         # Keep the short task last so the model finishes reading the constraints
         # rather than continuing the long reference text.
         context, separator, task = prompt.rpartition("\n# Task\n")
@@ -545,7 +602,8 @@ def generate_caption(
         prompt += "\nRefiner thinking mode: enabled."
     cached = None
     if not overwrite_caption_cache:
-        cached = get_cached_caption(image_path, kind, model, prompt, cache_path)
+        cached = get_cached_caption(image_path, kind, model, prompt, cache_path, _snapshot=source)
+        source.check()
     if cached:
         try:
             text = validate_caption(cached, kind, prompt=prompt, reference=reference)
@@ -579,7 +637,7 @@ def generate_caption(
         }
         try:
             text, payload = refiner_request(client, model, request_prompt, image_path,
-                                           request_options, thinking=thinking)
+                                           request_options, thinking=thinking, _snapshot=source)
             text = validate_caption(text, kind, payload, prompt=prompt, reference=reference)
             break
         except CaptionReviewError as error:
@@ -605,7 +663,7 @@ def generate_caption(
             if attempt or not is_token_repeat_error(error):
                 raise
             tqdm.write(f"Retrying {image_path.name} ({kind}): token repeat limit reached")
-    save_cached_caption(image_path, kind, model, prompt, text, cache_path)
+    save_cached_caption(image_path, kind, model, prompt, text, cache_path, _snapshot=source)
     return text
 
 
@@ -622,17 +680,34 @@ def process_image(
     create_json=False,
     cache_path=CAPTION_CACHE,
 ):
+    source = _RefinementImage(image_path)
+    options = dict(
+        overwrite_caption_cache=overwrite_caption_cache, context_size=context_size,
+        thinking=thinking, cache_path=cache_path, _snapshot=source,
+    )
+    try:
+        _process_caption_pair(client, source, model, prompts, parquet_captions,
+                              overwrite_caption_files, options)
+        if create_json:
+            generate_json_sidecar(client, image_path, model, **options)
+    finally:
+        # Also cover a replacement that causes a decode or filesystem error
+        # before the next request or cache lookup.
+        source.check()
+
+
+def _process_caption_pair(client, source, model, prompts, parquet_captions,
+                          overwrite_caption_files, options):
+    image_path = source.path
     long_path = image_path.with_suffix(".long")
     long_text = short_text = ""
     if not overwrite_caption_files:
         long_text = read_optional_text(long_path)
         short_text = read_optional_text(image_path.with_suffix(".short"))
     if long_text and short_text:
-        if create_json:
-            generate_json_sidecar(client, image_path, model, thinking, overwrite_caption_cache, context_size, cache_path)
         return
     preserve_long = bool(long_text)
-    artist_names = load_artist_names(image_path)
+    artist_names = source.artist_names
     if preserve_long:
         # Resumed files may already contain the published artist credit.
         long_text = validate_caption(caption_reference(long_text, artist_names), "long")
@@ -644,41 +719,19 @@ def process_image(
             except CaptionReviewError as error:
                 tqdm.write(f"Ignoring invalid Parquet caption for {image_path.name}: {error}")
     if not long_text:
-        long_text = generate_caption(
-            client,
-            image_path,
-            "long",
-            model,
-            prompts,
-            overwrite_caption_cache=overwrite_caption_cache,
-            context_size=context_size,
-            thinking=thinking,
-            cache_path=cache_path,
-        )
+        long_text = generate_caption(client, image_path, "long", model, prompts, **options)
         long_text = validate_caption(long_text, "long")
     if not preserve_long and not overwrite_caption_files and not short_text:
         # A stale short caption must not make an unfinished pair look complete.
         # Use final formatting so a resumed run can preserve this file as-is.
-        atomic_write_text(long_path, add_artist_prefix(long_text, artist_names) + "\n")
+        source.write_caption(long_path, add_artist_prefix(long_text, artist_names) + "\n")
         preserve_long = True
-    short_text = generate_caption(
-        client,
-        image_path,
-        "short",
-        model,
-        prompts,
-        long_text,
-        overwrite_caption_cache=overwrite_caption_cache,
-        context_size=context_size,
-        thinking=thinking,
-        cache_path=cache_path,
-    )
+    short_text = generate_caption(client, image_path, "short", model, prompts, long_text, **options)
     write_result(
         image_path, short_text, long_text, artist_names,
         preserve_existing_long=preserve_long,
+        _snapshot=source,
     )
-    if create_json:
-        generate_json_sidecar(client, image_path, model, thinking, overwrite_caption_cache, context_size, cache_path)
 
 
 def build_image_finalizer(add_year_tag=False, add_copyright_tags=False):
@@ -696,21 +749,24 @@ def build_image_finalizer(add_year_tag=False, add_copyright_tags=False):
     dropout_protected_tags.discard("")
 
     prepared = set()
+    options = dict(
+        rng=tag_rng, dropout_rng=dropout_rng, dropout_protected_tags=dropout_protected_tags,
+        report_success=False, add_year_tag=add_year_tag, add_copyright_tags=add_copyright_tags,
+    )
 
     def prepare_tags(image_path):
         if image_path in prepared:
             return
-        options = dict(
-            rng=tag_rng, dropout_rng=dropout_rng, dropout_protected_tags=dropout_protected_tags,
-            report_success=False, add_year_tag=add_year_tag, add_copyright_tags=add_copyright_tags,
-        )
+        fields = None
         if TXT_METADATA:
-            written = tag_files.process_metadata(image_path, read_image_metadata(image_path), **options)
+            fields = read_image_metadata(image_path)
+            written = tag_files.process_metadata(image_path, fields, **options)
         else:
             written = tag_files.process_csv(image_path.with_suffix(".csv"), **options)
         if not written:
             raise RuntimeError(f"Could not create tag file for {image_path.name}")
         prepared.add(image_path)
+        return fields
 
     def finish(image_path):
         prepare_tags(image_path)
@@ -729,11 +785,13 @@ def refinement_progress(processed, total, elapsed, skipped=0):
 
 
 def refinement_work(images, parquet, model, args, finish_image, create_json):
-    """Keep only one bounded batch of prompts live, sharing reference tables."""
+    """Prepare TXT prompts just before use, sharing only the reference tables."""
     builder = load_prompt_builder()
     references = {}
     cached = missing = no_prompt = 0
-    batch_size = 64 if TXT_METADATA else max(1, len(images))
+    # A previous image can take minutes. Avoid preparing tags and prompts for
+    # later images that may change before their turn. Keep legacy CSV ordering.
+    batch_size = 1 if TXT_METADATA else max(1, len(images))
     for offset in range(0, max(1, len(images)), batch_size):
         batch = images[offset:offset + batch_size]
         prompts, skipped, archives = discover_images(
@@ -793,13 +851,9 @@ def main(argv=None):
     initialize_cache()
     finalizer.recover_finalizations()
     finish_image = build_image_finalizer(args.add_year_tag, args.add_copyright_tags)
-    local_stems = {
-        image.stem.lower()
-        for image in IMAGES_DIR.glob("*.*")
-        if image.suffix.lower() in SUPPORTED_EXTENSIONS
-    }
-    parquet = load_parquet_captions(SCRIPT_DIR / "parquet", local_stems)
-    images = ordered_images(parquet)
+    images = list(iter_images(IMAGES_DIR))
+    parquet = load_parquet_captions(SCRIPT_DIR / "parquet", {image.stem.lower() for image in images})
+    images = ordered_images(parquet, images)
     work = refinement_work(images, parquet, model, args, finish_image, create_json)
     failed_other = 0
     failed_context = 0

@@ -1,4 +1,31 @@
-"""Shared safeguards for editable application controls."""
+"""Shared safeguards for application controls and event polling."""
+
+
+def cancel_timers_on_destroy(widget, owner, *attributes):
+    """Cancel callbacks even if the parent window closes a tool directly."""
+    def cancel(event):
+        if event.widget is widget:
+            for attribute in attributes:
+                pending = getattr(owner, attribute, None)
+                if pending is not None:
+                    widget.after_cancel(pending)
+                    setattr(owner, attribute, None)
+
+    widget.bind("<Destroy>", cancel, add="+")
+
+
+def schedule_poll(owner, attribute, delay, callback, *, widget=None):
+    """Keep a single pending timer even if the UI also polls immediately."""
+    widget = owner.root if widget is None else widget
+    pending = getattr(owner, attribute, None)
+    if pending is not None:
+        widget.after_cancel(pending)
+
+    def tick():
+        setattr(owner, attribute, None)
+        callback()
+
+    setattr(owner, attribute, widget.after(delay, tick))
 
 
 def disable_scroll_changes(widget):

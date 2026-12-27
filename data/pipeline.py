@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataset_files import IMAGE_EXTENSIONS, CONVERSION_EXTENSIONS
+from dataset_files import CONVERSION_EXTENSIONS, iter_images
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -67,30 +67,40 @@ def stage_description(stage, overwrite_danbooru_txt=False, skip_wd14_high_confid
 
 
 def stage_skip_reason(stage, image_folder, overwrite_danbooru_txt=False,
-                      skip_wd14_high_confidence=False, **options):
+                      skip_wd14_high_confidence=False, cancelled=None, **options):
     if stage.optional_key == "use_torii" and not options.get("use_torii", False):
         return "Torii analysis is turned off"
     if stage.script == "tag_images_with_lighting.py" and not options.get("lighting_tags", False):
         return "Lighting tagging is turned off"
-    def has_tags(path):
+    def needs_tags(image):
         try:
-            return has_source_tags(path)
+            return not has_source_tags(image.with_suffix(".txt"))
         except (OSError, UnicodeError):
             # Let the actual step report and skip an unreadable source file.
-            return False
-    images = [p for p in image_folder.iterdir() if p.is_file() and p.suffix.lower()
-              in IMAGE_EXTENSIONS]
+            return True
+
+    # Only stages with a file-dependent decision need to enumerate the folder.
+    # Recheck after each stage because conversion and tag fetching change it.
     if stage.script == "convert_images_to_webp.py":
-        if not any(p.suffix.lower() in CONVERSION_EXTENSIONS for p in images):
+        if not any(iter_images(image_folder, CONVERSION_EXTENSIONS)):
             return "No images need WebP conversion"
-    elif stage.script == "fetch_danbooru_tags.py":
-        if not any(re.fullmatch(r"[0-9a-fA-F]{32}", p.stem) and
-                   (overwrite_danbooru_txt or not has_tags(p.with_suffix(".txt"))) for p in images):
-            return "No matching image hashes need source-tag lookup"
-    elif stage.script == "tag_images_with_wd14.py" and skip_wd14_high_confidence:
-        if all(has_tags(p.with_suffix(".txt")) for p in images):
-            return "All images have tags; adding missing tags is turned off"
-    return None
+        return None
+    lookup = stage.script == "fetch_danbooru_tags.py"
+    if not lookup and not (stage.script == "tag_images_with_wd14.py" and skip_wd14_high_confidence):
+        return None
+    for image in iter_images(image_folder):
+        if cancelled and cancelled():
+            return None
+        if lookup:
+            if not re.fullmatch(r"[0-9a-fA-F]{32}", image.stem):
+                continue
+            if overwrite_danbooru_txt:
+                return None
+        if needs_tags(image):
+            return None
+    if lookup:
+        return "No matching image hashes need source-tag lookup"
+    return "All images have tags; adding missing tags is turned off"
 
 
 def stage_command(
@@ -105,6 +115,7 @@ def stage_command(
     refiner_thinking=None,
     refiner_json=None,
     use_torii=False,
+    lighting_tags=False,
 ):
     command = [python, str(ROOT / "data" / stage.script)]
     if stage.script == "generate_gemma_captions.py":
@@ -113,16 +124,16 @@ def stage_command(
         for flag, enabled in (("refiner-thinking", refiner_thinking), ("refiner-json", refiner_json)):
             if enabled is not None:
                 command.append("--" + ("" if enabled else "no-") + flag)
-    if stage.script == "fetch_danbooru_tags.py" and overwrite_danbooru_txt:
+        for enabled, flag in (
+            (overwrite_caption_cache, "--overwrite-caption-cache"),
+            (overwrite_caption_files, "--overwrite-caption-files"),
+            (add_year_tag, "--add-year-tag"),
+            (add_copyright_tags, "--add-copyright-tags"),
+        ):
+            if enabled:
+                command.append(flag)
+    elif stage.script == "fetch_danbooru_tags.py" and overwrite_danbooru_txt:
         command.append("--overwrite-existing-txt")
-    if stage.script == "generate_gemma_captions.py" and overwrite_caption_cache:
-        command.append("--overwrite-caption-cache")
-    if stage.script == "generate_gemma_captions.py" and overwrite_caption_files:
-        command.append("--overwrite-caption-files")
-    if stage.script == "generate_gemma_captions.py" and add_year_tag:
-        command.append("--add-year-tag")
-    if stage.script == "generate_gemma_captions.py" and add_copyright_tags:
-        command.append("--add-copyright-tags")
-    if stage.script == "tag_images_with_wd14.py" and skip_wd14_high_confidence:
+    elif stage.script == "tag_images_with_wd14.py" and skip_wd14_high_confidence:
         command.append("--skip-high-confidence-missing-tags")
     return command

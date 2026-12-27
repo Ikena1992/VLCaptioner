@@ -10,6 +10,8 @@ from pathlib import Path
 import requests
 from PIL import Image, ImageOps
 
+from file_io import file_signature
+
 
 class OllamaUnavailableError(RuntimeError):
     """A shared server failure that should stop the current pipeline."""
@@ -76,8 +78,7 @@ class OllamaClient:
         avoids retaining a whole dataset in memory. File changes invalidate it.
         """
         path = Path(path).resolve()
-        stat = path.stat()
-        key = (path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        key = (path, file_signature(path))
         if key != self._encoded_image_key:
             encoded = self.image_to_base64(path)
             self._encoded_image_key = key

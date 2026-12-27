@@ -1,4 +1,6 @@
 from runtime_config import pipeline_images
+from dataset_files import iter_images, read_optional_text
+from image_failures import is_skipped, skip_image
 from source_tag_file import read_source_tags
 from year_tags import is_year_tag
 import os
@@ -13,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 from requests.adapters import HTTPAdapter, Retry
 from tqdm import tqdm
-from danbooru_client import configure_danbooru_session
+from danbooru_client import category_from_response, configure_danbooru_session
 from danbooru_cache import TagCategoryCache, normalize_cache_key
 from lighting_tags import LIGHTING_TAGS
 from cache_seed import ensure_runtime_cache
@@ -119,11 +121,23 @@ def cache_wiki_result(tag, body):
 
 
 def wiki_cache_contains(tag):
-    tag = normalize_cache_key(tag)
+    return bool(cached_wiki_keys([tag]))
+
+
+def cached_wiki_keys(tags):
+    """Read only matching keys, including entries for confirmed empty pages."""
+    keys = list(dict.fromkeys(normalize_cache_key(tag) for tag in tags))
+    cached = set()
+    if not keys:
+        return cached
     with closing(sqlite3.connect(CACHE_WIKI_DB)) as database:
-        return database.execute(
-            "SELECT 1 FROM wiki_cache WHERE tag = ?", (tag,)
-        ).fetchone() is not None
+        for offset in range(0, len(keys), 500):
+            batch = keys[offset:offset + 500]
+            placeholders = ",".join("?" for _ in batch)
+            cached.update(row[0] for row in database.execute(
+                f"SELECT tag FROM wiki_cache WHERE tag IN ({placeholders})", batch
+            ))
+    return cached
 
 
 initialize_wiki_cache()
@@ -133,17 +147,15 @@ initialize_wiki_cache()
 # -------------------------------
 def load_tags_from_folder(folder):
     tags = set()
-    for filename in os.listdir(folder):
-        if filename.endswith(".txt"):
-            from image_failures import is_skipped, skip_image
-            path = os.path.join(folder, filename)
-            if is_skipped(path):
-                continue
-            try:
-                with open(path, "r", encoding="utf-8-sig") as f:
-                    tags.update(t.strip() for t in read_source_tags(f.read()).split(",") if t.strip())
-            except (OSError, UnicodeError) as error:
-                skip_image(path, error)
+    # Unrelated TXT files and orphaned captions must never become API queries.
+    for image in iter_images(folder):
+        if is_skipped(image):
+            continue
+        try:
+            content = read_optional_text(image.with_suffix(".txt"))
+            tags.update(t.strip() for t in read_source_tags(content).split(",") if t.strip())
+        except (OSError, UnicodeError) as error:
+            skip_image(image, error)
     return sorted(tags)
 
 # -------------------------------
@@ -173,14 +185,10 @@ def get_tag_category(tag):
     if cached_category is not None:
         return cached_category
 
-    # Older versions permanently cached failed requests as None. Remove the
-    # marker and retry instead.
-    cache_tags.pop(tag, None)
-
     try:
         resp = api_get(
             API_TAG_URL,
-            params={"search[name]": tag.replace(" ", "_")},
+            params={"search[name]": normalize_cache_key(tag).replace(" ", "_")},
             timeout=REQUEST_TIMEOUT
         )
         if not resp.ok:
@@ -188,15 +196,16 @@ def get_tag_category(tag):
             return None
 
         data = resp.json()
-        if not data or "category" not in data[0]:
-            logger.warning("Category lookup returned no usable result for %r", tag)
-            # This is a valid negative lookup, not a transient request error.
-            # Cache it so malformed/non-Danbooru tags are not queried again.
-            cache_tags[tag] = 0
+        if data == []:
+            # A confirmed negative may be reused. A malformed response must
+            # remain retryable and must not overwrite a concurrent cache fill.
+            cache_tags.add_missing_categories([(tag, 0)])
             return None
-
-        category = data[0]["category"]
-        cache_tags[tag] = category
+        category = category_from_response(data)
+        if category is None:
+            logger.warning("Category lookup returned no usable result for %r", tag)
+            return None
+        cache_tags.add_missing_categories([(tag, category)])
         return category
     except Exception as error:
         logger.warning("Category lookup failed for %r: %s", tag, error)
@@ -210,7 +219,7 @@ def fetch_character_wiki(tag):
     try:
         resp = api_get(
             API_WIKI_URL,
-            params={"search[title]": tag.replace(" ", "_")},
+            params={"search[title]": normalize_cache_key(tag).replace(" ", "_")},
             timeout=REQUEST_TIMEOUT
         )
         if not resp.ok:
@@ -218,14 +227,17 @@ def fetch_character_wiki(tag):
             return None
 
         data = resp.json()
-        body = ""
-        if data and data[0].get("body"):
+        if data == []:
+            body = ""
+        elif isinstance(data, list) and isinstance(data[0], dict) and isinstance(data[0].get("body"), str):
             body = clean_character_body(data[0]["body"])
+        else:
+            logger.warning("Wiki lookup returned an invalid response for %r", tag)
+            return None
     except Exception as error:
         logger.warning("Wiki lookup failed for %r: %s", tag, error)
         return None
 
-    # Cache empty wiki pages too; otherwise every run repeats the same lookup.
     # Cache empty wiki pages too; otherwise every run repeats the same lookup.
     cache_wiki_result(tag, body)
     return body
@@ -245,26 +257,30 @@ def process_tag(tag):
 # Main
 # -------------------------------
 def main():
-    all_tags = load_tags_from_folder(INPUT_FOLDER)
-    # Avoid submitting work that the caches can already answer. Unknown tags
-    # still go through the normal category lookup and wiki-fetch flow.
-    tags = [
-        tag
-        for tag in all_tags
-        if not is_year_tag(tag)
-        and cache_tags.get(tag, 0 if tag.lower().replace(" ", "_") in LIGHTING_TAGS else 4) == 4
-        and not wiki_cache_contains(tag)
-    ]
+    all_tags = [tag for tag in load_tags_from_folder(INPUT_FOLDER) if not is_year_tag(tag)]
+    categories = cache_tags.get_many(all_tags)
+    candidates = {}
+    for tag in all_tags:
+        key = normalize_cache_key(tag)
+        default = 0 if key.replace(" ", "_") in LIGHTING_TAGS else 4
+        if categories.get(tag, default) == 4:
+            candidates.setdefault(key, tag)
+    cached = cached_wiki_keys(candidates)
+    tags = [tag for key, tag in candidates.items() if key not in cached]
 
     print(f"{len(tags)} tags to process...")
 
     with ThreadPoolExecutor(
         max_workers=max(1, MAX_WORKERS),
         thread_name_prefix="danbooru",
-    ) as executor:
-        futures = {executor.submit(process_tag, tag): tag for tag in tags}
-        for future in tqdm(as_completed(futures), total=len(futures), desc="Fetching"):
-            future.result()
+    ) as executor, tqdm(total=len(tags), desc="Fetching") as progress:
+        # Bound outstanding futures on large imports. The results are already
+        # persisted by each worker, so completed wiki bodies can be released.
+        for offset in range(0, len(tags), 128):
+            pending = [executor.submit(process_tag, tag) for tag in tags[offset:offset + 128]]
+            for future in as_completed(pending):
+                future.result()
+                progress.update()
 
     print("Done!\n")
 

@@ -1,16 +1,18 @@
-from dataset_files import IMAGE_EXTENSIONS, has_image_metadata, read_image_metadata
-from file_io import file_hash as digest
-from runtime_config import pipeline_images
-from image_failures import is_skipped
 """Generate character reference descriptions with the configured Ollama model."""
+import re
 import sqlite3
 from contextlib import closing
+from itertools import chain
 from pathlib import Path
 
-from ollama_client import OllamaClient, OllamaUnavailableError
-from cache_seed import ensure_runtime_cache
-from runtime_config import load_positive_int, load_setting
 from tqdm import tqdm
+
+from cache_seed import ensure_runtime_cache
+from dataset_files import has_image_metadata, iter_images, read_image_metadata
+from file_io import file_hash as digest, file_signature
+from image_failures import is_skipped
+from ollama_client import OllamaClient, OllamaUnavailableError
+from runtime_config import load_positive_int, load_setting, pipeline_images
 
 SCRIPT_DIR = Path(__file__).parent.resolve()
 IMAGES = pipeline_images()
@@ -26,7 +28,7 @@ PROMPT = (
     "details, or what the character is doing. Do not guess; mention only clearly "
     "visible traits. Output only the paragraph."
 )
-KEYWORDS = {"nude", "nipples", "pussy", "penis", "anus", "sex", ",cum", "lying",
+KEYWORDS = {"nude", "nipples", "pussy", "penis", "anus", "sex", "cum", "lying",
             "multiple views", "bikini", "swimsuit", "undressing", "masturbation",
             "from below", "upside-down", "facial", "one breast out", "lingerie",
             "close-up", "from behind", "spread legs", "2boys", "2girls", "3boys",
@@ -37,6 +39,15 @@ INVALID_OUTPUT_TERMS = {
     "in a room", "outdoors", "looking at the viewer", "smiling", "frowning",
     "holding", "doing", "text", "nude", "naked", "bikini", "underwear",
 }
+
+
+def word_pattern(terms):
+    return re.compile(r"\b(?:" + "|".join(map(re.escape, terms)) + r")\b", re.IGNORECASE)
+
+
+EXCLUDED_TAG_TERMS = word_pattern(KEYWORDS)
+EXCLUDED_DESCRIPTION_TERMS = word_pattern(INVALID_OUTPUT_TERMS)
+
 
 def init_db():
     ensure_runtime_cache(CACHE)
@@ -65,9 +76,23 @@ def normalize_description(description):
     had_multiple_lines = "\n" in description
     description = " ".join(description.split())
     if (not description or had_multiple_lines or len(description.split()) > 100
-            or any(term in description.lower() for term in INVALID_OUTPUT_TERMS)):
+            or EXCLUDED_DESCRIPTION_TERMS.search(description)):
         return None
     return description
+
+
+def untried_candidates(tag, images, attempted):
+    """Hash fallback images only when the previous candidate did not work."""
+    for image in images:
+        try:
+            signature = file_signature(image)
+            image_hash = digest(image)
+        except OSError as error:
+            tqdm.write(f"Skipping character reference {image.name}: {error}")
+            continue
+        if (tag, image_hash) not in attempted:
+            yield image, image_hash, signature
+
 
 def main():
     url, _ = load_setting("OLLAMA_URL")
@@ -86,8 +111,8 @@ def main():
             )
         }
     candidates = {}
-    for image in sorted(IMAGES.glob("*.*")):
-        if image.suffix.lower() not in IMAGE_EXTENSIONS or is_skipped(image):
+    for image in sorted(iter_images(IMAGES)):
+        if is_skipped(image):
             continue
         try:
             if not has_image_metadata(image):
@@ -96,25 +121,22 @@ def main():
         except Exception as error:
             tqdm.write(f"Skipping character reference {image.name}: {error}")
             continue
-        if not characters or ", " in characters or characters in existing or "solo" not in general.lower():
+        if not characters or "," in characters or characters in existing:
             continue
-        if any(keyword in general.lower() for keyword in KEYWORDS):
+        tags = general.lower().replace("_", " ")
+        if "solo" not in map(str.strip, tags.split(",")) or EXCLUDED_TAG_TERMS.search(tags):
             continue
         candidates.setdefault(characters, []).append(image)
     pending_candidates = {}
     exhausted = 0
     for tag, images in candidates.items():
-        pending = []
-        for image in images:
-            try:
-                pending.append((image, digest(image)))
-            except OSError as error:
-                tqdm.write(f"Skipping character reference {image.name}: {error}")
-        pending = [item for item in pending if (tag, item[1]) not in attempted]
-        if not pending:
+        # Peek once so an exhausted run never needs to load the model.
+        pending = untried_candidates(tag, images, attempted)
+        first = next(pending, None)
+        if first is None:
             exhausted += 1
             continue
-        pending_candidates[tag] = pending
+        pending_candidates[tag] = chain((first,), pending)
 
     tqdm.write(
         f"Character descriptions: {len(existing)} cached, "
@@ -123,12 +145,18 @@ def main():
     if pending_candidates:
         client.ensure_model(model, tqdm.write)
     for tag, pending in tqdm(pending_candidates.items(), desc="Character descriptions"):
-        for image, image_hash in pending:
+        for image, image_hash, signature in pending:
             try:
+                if file_signature(image) != signature:
+                    tqdm.write(f"Skipping changed character reference {image.name}")
+                    continue
                 raw_description, _ = client.chat(
                     model, PROMPT, image,
                     {"temperature": 0.0, "num_predict": 256, "num_ctx": 4096},
                 )
+                if file_signature(image) != signature:
+                    tqdm.write(f"Discarding description for changed reference {image.name}")
+                    continue
             except OllamaUnavailableError:
                 raise
             except Exception as error:
@@ -148,6 +176,8 @@ def main():
                         (tag, description, image_hash, model),
                     )
             if description is None:
+                # Another filename in this batch may contain the same image.
+                attempted.add((tag, image_hash))
                 tqdm.write(
                     f"Skipped unsuitable character description for {image.name}; "
                     "trying another candidate"

@@ -9,8 +9,8 @@ from pathlib import Path
 from PIL import Image, ImageOps
 from tqdm import tqdm
 
-from dataset_files import IMAGE_EXTENSIONS, TXT_METADATA
-from file_io import atomic_output
+from dataset_files import iter_images, TXT_METADATA
+from file_io import atomic_output, file_signature
 from image_failures import is_skipped, skip_image
 from lighting_tags import LIGHTING_TAGS, MODEL_REPO, MODEL_REVISION, MODEL_VERSION
 from runtime_config import pipeline_images
@@ -120,8 +120,7 @@ def save_lighting_tags(image_path, tags):
 
 
 def find_images(folder):
-    images = sorted(path for path in folder.iterdir()
-                    if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS and not is_skipped(path))
+    images = sorted(path for path in iter_images(folder) if not is_skipped(path))
     sidecars = {}
     conflicts = set()
     for image in images:
@@ -134,11 +133,6 @@ def find_images(folder):
             conflicts.update((previous, image))
         sidecars[key] = image
     return [image for image in images if image not in conflicts]
-
-
-def image_identity(path):
-    stat = path.stat()
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
 def main():
@@ -158,12 +152,12 @@ def main():
     failed = 0
     for image_path in tqdm(images, desc="Adding lighting tags", unit="image"):
         try:
-            identity = image_identity(image_path)
+            identity = file_signature(image_path)
             with Image.open(image_path) as image:
                 # Apply camera orientation before upstream padding and RGB/BGR conversion.
                 with ImageOps.exif_transpose(image) as oriented:
                     result = tagger.tag_images([oriented])[0]
-            if image_identity(image_path) != identity:
+            if file_signature(image_path) != identity:
                 raise RuntimeError("Image changed during lighting inference; retry the image")
             added = save_lighting_tags(image_path, result["tags"])
             tqdm.write(f"Lighting: {image_path.name} ({len(added)} tags added)")

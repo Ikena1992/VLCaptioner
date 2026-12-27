@@ -861,6 +861,8 @@ def build_gemma_prompts(
     char_explanations: dict[str, str],
     char_explanations_fallback: dict[str, str],
     torii_output: str,
+    *,
+    metadata: dict[str, str] | None = None,
 ) -> dict[str, str] | None:
     tag_file = image_path.with_suffix(".tag")
     if not tag_file.exists():
@@ -893,7 +895,8 @@ def build_gemma_prompts(
     if has_bag(raw_tags_set):
         torii_content = separate_bag_claims(torii_content)
 
-    metadata = read_image_metadata(image_path)
+    if metadata is None:
+        metadata = read_image_metadata(image_path)
     character_names, character_descriptions = load_character_data(
         characters_raw=metadata.get("characters") or "",
         char_explanations=char_explanations,

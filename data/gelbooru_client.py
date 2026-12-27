@@ -8,7 +8,7 @@ from pathlib import Path
 import requests
 
 from runtime_config import CONFIG_FILE, read_settings
-from danbooru_cache import TagCategoryCache
+from danbooru_cache import TagCategoryCache, normalize_cache_key
 
 API = "https://gelbooru.com/index.php"
 _last_request = 0.0
@@ -58,18 +58,32 @@ def lookup_gelbooru(md5_hash):
 
 def post_to_tags(post):
     """Normalize a search or lookup post using the captioner's category cache."""
-    tag_types = TagCategoryCache(CACHE_PATH)
+    cache = TagCategoryCache(CACHE_PATH)
     names = unescape(str(post.get("tags") or "")).split()
-    missing = list(dict.fromkeys(name for name in names if name not in tag_types))
+    tag_types = cache.get_many(names)
+    aliases = {}
+    for name in names:
+        if name not in tag_types:
+            aliases.setdefault(normalize_cache_key(name), []).append(name)
+    missing = list(aliases)
     for offset in range(0, len(missing), 100):
         batch = missing[offset:offset + 100]
-        for tag in records(gelbooru_get("tag", names=" ".join(batch), limit=100), "tag"):
+        requested = " ".join(aliases[key][0] for key in batch)
+        learned = {}
+        for tag in records(gelbooru_get("tag", names=requested, limit=100), "tag"):
             try:
-                name = unescape(tag["name"])
+                if not isinstance(tag["name"], str):
+                    raise TypeError
+                key = normalize_cache_key(unescape(tag["name"]))
                 category = int(tag["type"])
             except (KeyError, TypeError, ValueError):
                 raise RuntimeError("Unexpected Gelbooru tag category response.") from None
-            tag_types[name] = category
+            if key in batch:
+                learned.setdefault(key, category)
+        if learned:
+            cache.add_missing_categories(learned.items())
+            for key, category in learned.items():
+                tag_types.update(dict.fromkeys(aliases[key], category))
     groups = {category: [] for category in CATEGORIES.values()}
     for name in names:
         groups[CATEGORIES.get(tag_types.get(name), "general")].append(name)

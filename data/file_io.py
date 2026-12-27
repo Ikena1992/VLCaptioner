@@ -8,6 +8,12 @@ from pathlib import Path
 import tempfile
 
 
+def file_signature(path):
+    """Detect edits and file replacements during a single processing run."""
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
 def file_hash(path, algorithm='sha256', *, chunk_size=1024 * 1024):
     """Hash file contents without retaining the whole file in memory."""
     if chunk_size < 1:

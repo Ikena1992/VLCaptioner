@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-import sqlite3
-from contextlib import closing
 import re
+import sqlite3
+from collections.abc import Iterable
+from contextlib import closing
+from itertools import islice
 from pathlib import Path
 
 from cache_seed import ensure_runtime_cache
@@ -24,24 +26,34 @@ class TagCategoryCache:
             )
 
     def get(self, tag: str, default=None):
-        with closing(sqlite3.connect(self.database_path)) as database, database:
-            matches = []
-            for candidate in self._candidate_keys(tag):
-                row = database.execute(
-                    "SELECT category FROM tag_categories WHERE tag = ?",
-                    (candidate,),
-                ).fetchone()
-                # Historical failed lookups were stored as NULL. They must not
-                # hide a known category under another equivalent spelling.
-                if row is not None and row[0] is not None:
-                    matches.append(row[0])
-            # A legacy cache can contain duplicate spellings with conflicting
-            # values. Prefer the character category when any spelling confirms it.
-            if 4 in matches:
-                return 4
-            if matches:
-                return matches[0]
-        return default
+        return self.get_many((tag,)).get(tag, default)
+
+    def get_many(self, tags: Iterable[str]) -> dict[str, int]:
+        """Return confirmed categories keyed by the original input spellings."""
+        hits = {}
+        source = iter(tags)
+        with closing(sqlite3.connect(self.database_path)) as database:
+            # Keep both the expanded key set and SQL parameter count bounded.
+            limit = 900  # Older SQLite builds allow only 999 variables.
+            if hasattr(database, "getlimit"):
+                limit = min(limit, database.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER))
+            while batch := tuple(islice(source, 512)):
+                spellings = {tag: self._candidate_keys(tag) for tag in batch}
+                keys = iter({key for variants in spellings.values() for key in variants})
+                rows = {}
+                while params := tuple(islice(keys, limit)):
+                    placeholders = ",".join("?" * len(params))
+                    rows.update(database.execute(
+                        f"SELECT tag, category FROM tag_categories WHERE tag IN ({placeholders}) "
+                        "AND category IS NOT NULL", params,
+                    ))
+                for tag, variants in spellings.items():
+                    # Preserve candidate order regardless of SQL row order. A
+                    # confirmed character wins over conflicting legacy spellings.
+                    matches = [rows[key] for key in variants if key in rows]
+                    if matches:
+                        hits[tag] = 4 if 4 in matches else matches[0]
+        return hits
 
     @staticmethod
     def _candidate_keys(tag: str) -> tuple[str, ...]:

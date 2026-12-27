@@ -1,5 +1,5 @@
 """Cross-platform GUI launcher for the VLTagger pipeline."""
-from dataset_files import IMAGE_EXTENSIONS
+from dataset_files import iter_images
 
 import crash_logging
 crash_logging.install()
@@ -26,6 +26,7 @@ from pipeline import ROOT, STAGES, stage_command, stage_description, stage_skip_
 from runtime_config import CONFIG_FILE, read_settings, refiner_defaults
 from image_failures import ENV_KEY, reset_failures, failures
 from booru_setup import check_booru_access
+from ui_widgets import cancel_timers_on_destroy, schedule_poll
 import caption_queue
 
 SETTINGS_FILE = ROOT / "data" / "caches" / "captioner_settings.json"
@@ -50,11 +51,10 @@ def read_captioner_settings(path):
 
 
 def image_count(folder):
-    if not folder.exists():
+    try:
+        return sum(1 for _ in iter_images(folder))
+    except FileNotFoundError:
         return 0
-    with os.scandir(folder) as entries:
-        return sum(Path(entry.name).suffix.lower() in IMAGE_EXTENSIONS and entry.is_file()
-                   for entry in entries)
 
 
 def check_setup(require_images=True, use_torii=False):
@@ -293,17 +293,11 @@ class PipelineGUI:
         for name in OPTION_NAMES:
             getattr(self, name).trace_add("write", lambda *args, name=name: self.options_changed(name))
         self.update_step_plan()
-        self._events_job = root.after(100, self.read_events)
+        schedule_poll(self, "_events_job", 100, self.read_events)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh_setup()
-        self._queue_job = root.after(1000, self.poll_queue)
-        root.bind("<Destroy>", self._cancel_polling, add="+")
-
-    def _cancel_polling(self, event):
-        if event.widget is self.root:
-            for job in (self._events_job, self._queue_job, self._settings_save_job):
-                if job is not None:
-                    self.root.after_cancel(job)
+        schedule_poll(self, "_queue_job", 1000, self.poll_queue)
+        cancel_timers_on_destroy(root, self, "_events_job", "_queue_job", "_settings_save_job")
 
     def toggle_queue(self):
         self.queue_paused = not self.queue_paused
@@ -319,7 +313,6 @@ class PipelineGUI:
             self.progress.set(f"Could not change the queued batch: {error}")
 
     def poll_queue(self):
-        self._queue_job = None
         if self.closing:
             return
         try:
@@ -374,7 +367,7 @@ class PipelineGUI:
                     self.request_start(job)
         except (OSError, caption_queue.sqlite3.Error) as error:
             self.progress.set(f"Queue unavailable: {error}")
-        self._queue_job = self.root.after(1000, self.poll_queue)
+        schedule_poll(self, "_queue_job", 1000, self.poll_queue)
 
     def add_advanced_option(self, title, variable, explanation, parent=None):
         parent = self.advanced if parent is None else parent
@@ -712,43 +705,30 @@ class PipelineGUI:
             daemon=True,
         ).start()
 
-    def run_pipeline(
-        self,
-        stages,
-        overwrite_danbooru_txt=False,
-        overwrite_caption_cache=False,
-        skip_wd14_high_confidence=False,
-        add_year_tag=False,
-        add_copyright_tags=False,
-        overwrite_caption_files=False,
-        refiner_thinking=None,
-        refiner_json=None,
-        lighting_tags=False,
-        use_torii=False,
-    ):
+    def run_pipeline(self, stages, **run_options):
         code = 0
         shared_failure = False
         active_index = None
-        run_options = dict(overwrite_danbooru_txt=overwrite_danbooru_txt,
-                           overwrite_caption_cache=overwrite_caption_cache,
-                           skip_wd14_high_confidence=skip_wd14_high_confidence,
-                           add_year_tag=add_year_tag, add_copyright_tags=add_copyright_tags,
-                           overwrite_caption_files=overwrite_caption_files,
-                           refiner_thinking=refiner_thinking, refiner_json=refiner_json,
-                           lighting_tags=lighting_tags, use_torii=use_torii)
+        input_count = None
         try:
             for index, stage in enumerate(stages, 1):
                 if self.cancel_requested.is_set():
                     code = 130
                     break
                 active_index = index
-                reason = stage_skip_reason(stage, self.run_images, **run_options)
+                reason = stage_skip_reason(stage, self.run_images,
+                                           cancelled=self.cancel_requested.is_set, **run_options)
+                if not reason and input_count is None and not self.cancel_requested.is_set():
+                    input_count = image_count(self.run_images)
+                if self.cancel_requested.is_set():
+                    code = 130
+                    break
                 if reason:
                     self.events.put(("step_status", stage.script, "Skipped", reason))
                     self.events.put(f"Skipped {stage.label}: {reason}\n")
                     continue
                 self.events.put(("step_status", stage.script, "Running", stage_description(stage, **run_options)))
-                self.events.put(("stage", index, len(stages), stage.label))
+                self.events.put(("stage", index, len(stages), stage.label, input_count))
                 self.events.put(f"\n=== {stage.label} ===\n")
                 options = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True})
                 # pythonw lacks console streams; use python for captured worker logs.
@@ -756,10 +736,7 @@ class PipelineGUI:
                 if os.name == "nt" and Path(worker_python).name.lower() == "pythonw.exe":
                     worker_python = str(Path(worker_python).with_name("python.exe"))
                 self.process = subprocess.Popen(
-                    stage_command(stage, worker_python, overwrite_danbooru_txt,
-                                  overwrite_caption_cache, skip_wd14_high_confidence,
-                                  add_year_tag, add_copyright_tags,
-                                  overwrite_caption_files, refiner_thinking, refiner_json, use_torii=use_torii), cwd=ROOT,
+                    stage_command(stage, worker_python, **run_options), cwd=ROOT,
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                     encoding="utf-8", errors="replace",
                     env={**os.environ, "VLCAPTIONER_TXT_METADATA": "1", "PYTHONUNBUFFERED": "1", ENV_KEY: self.failure_file, "VLCAPTIONER_IMAGES": str(self.run_images)}, **options,
@@ -793,7 +770,6 @@ class PipelineGUI:
         self.events.put(("done", code, shared_failure))
 
     def read_events(self):
-        self._events_job = None
         try:
             for _ in range(200):
                 event = self.events.get_nowait()
@@ -815,7 +791,11 @@ class PipelineGUI:
                         self.pending_start = None
                         self.checking = False
                         self.ready = False
-                        self.ready = self.setup_ready and image_count(ROOT / "images") > 0
+                        try:
+                            self.ready = self.setup_ready and image_count(ROOT / "images") > 0
+                        except OSError as error:
+                            self.setup_ready = False
+                            message = f"Cannot check images: {error}"
                         self.setup_message.set(message)
                         self.check_button.configure(state="normal")
                         self.start_button.configure(state="normal" if self.ready else "disabled")
@@ -832,10 +812,16 @@ class PipelineGUI:
                                 self.progress.set("Captioning has not started. Check setup above, resolve any issues, then try again.")
                         continue
                     if event[0] == "stage":
-                        _, index, total, label = event
+                        _, index, total, label, input_count = event
                         self.current_stage = (index, total)
                         self.progress_bar.configure(value=100 * (index - 1) / total)
-                        self.progress.set(f"Stage {index} of {total}: {label}. Images remaining: {image_count(self.run_images)}; completed: {image_count(ROOT / 'done')}; needing review: {image_count(ROOT / 'captionReview')}.")
+                        # The refiner streams per-image progress. Recounting all three
+                        # folders here blocks Tk on large datasets between stages.
+                        done, review = self.before_counts
+                        self.progress.set(
+                            f"Stage {index} of {total}: {label}. At start: {input_count} input, "
+                            f"{done} completed, {review} needing review."
+                        )
                         continue
                     code = event[1]
                     shared_failure = bool(event[2]) if len(event) > 2 else False
@@ -881,9 +867,13 @@ class PipelineGUI:
                         self.append(f"Could not read skipped-image report: {error}\n")
                     if code == 0 and skipped_count:
                         self.status.configure(text=f"Finished; {skipped_count} skipped", bootstyle="warning")
-                    done = image_count(ROOT / "done")
-                    review = image_count(ROOT / "captionReview")
-                    self.result_message.set(f"Completed: {done} total ({max(0, done - self.before_counts[0])} added this run). Need review: {review} total ({max(0, review - self.before_counts[1])} added this run).")
+                    try:
+                        done = image_count(ROOT / "done")
+                        review = image_count(ROOT / "captionReview")
+                    except OSError as error:
+                        self.result_message.set(f"Could not count output images: {error}")
+                    else:
+                        self.result_message.set(f"Completed: {done} total ({max(0, done - self.before_counts[0])} added this run). Need review: {review} total ({max(0, review - self.before_counts[1])} added this run).")
                     self.progress.set("Run stopped. Completed work is kept; start again to resume." if code == 130 else ("Run finished. Review the files below." if code == 0 else "Run failed. Check the log below, fix the issue, then start again."))
                     if code == 0 and skipped_count:
                         self.progress.set(f"Finished with {skipped_count} skipped image(s). Their originals are kept for retry; see the activity log.")
@@ -907,7 +897,7 @@ class PipelineGUI:
             pass
         except (OSError, ValueError, TypeError, caption_queue.sqlite3.Error) as error:
             self.append(f"Could not update caption progress: {error}\n")
-        self._events_job = self.root.after(20 if not self.events.empty() else 100, self.read_events)
+        schedule_poll(self, "_events_job", 20 if not self.events.empty() else 100, self.read_events)
 
     def terminate_process_tree(self):
         process = self.process

@@ -20,7 +20,7 @@ from runtime_config import PROJECT_DIR
 import caption_queue
 from character_discovery import CharacterOptions, discover, search_rows, character_tags_text
 from danbooru_client import request_context
-from ui_widgets import disable_scroll_changes
+from ui_widgets import cancel_timers_on_destroy, disable_scroll_changes, schedule_poll
 
 SETTINGS_FILE = PROJECT_DIR / "data" / "caches" / "downloader_settings.json"
 
@@ -219,7 +219,8 @@ class DownloaderGUI:
         self.select_row()
         self.update_row_count()
         root.protocol("WM_DELETE_WINDOW", self.close)
-        self.poll_job = root.after(100, self.poll)
+        schedule_poll(self, "poll_job", 100, self.poll)
+        cancel_timers_on_destroy(root, self, "poll_job", "close_job")
 
     def build_character_tab(self, notebook):
         tab = ttk.Frame(notebook, padding=8)
@@ -917,7 +918,6 @@ class DownloaderGUI:
         self.update_action_controls()
 
     def poll(self):
-        self.poll_job = None
         checkpoint_rows = False
         try:
             # Bound each batch so log traffic cannot starve Stop or window events.
@@ -974,7 +974,7 @@ class DownloaderGUI:
             # Persist completed rows while later rows are still downloading.
             # Coalesce the batch instead of writing on every progress update.
             self.save_settings()
-        self.poll_job = self.root.after(25 if not self.events.empty() else 100, self.poll)
+        schedule_poll(self, "poll_job", 25 if not self.events.empty() else 100, self.poll)
 
     def close(self):
         if self.closing:
@@ -1000,9 +1000,6 @@ class DownloaderGUI:
                 self.select_row()
                 self.status.set('Settings were not saved. Your searches are still open.')
                 return
-            if self.poll_job is not None:
-                self.root.after_cancel(self.poll_job)
-                self.poll_job = None
             self.root.destroy()
 
 

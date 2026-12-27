@@ -24,6 +24,14 @@ class RequestCancelled(requests.RequestException):
     """An API operation was cancelled before its next request."""
 
 
+def category_from_response(data):
+    """Return a known tag category only for a valid Danbooru result."""
+    if not isinstance(data, list) or not data or not isinstance(data[0], dict):
+        return None
+    category = data[0].get("category")
+    return category if type(category) is int and category in (0, 1, 3, 4, 5) else None
+
+
 @contextmanager
 def request_context(cancel_event=None, on_retry=None):
     token = _request_context.set((cancel_event, on_retry))

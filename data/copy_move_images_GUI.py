@@ -7,6 +7,7 @@ from tkinter import filedialog, messagebox
 
 import ttkbootstrap as ttk
 import caption_queue
+from ui_widgets import cancel_timers_on_destroy, schedule_poll
 from dataset_transfer import IMAGE_EXTENSIONS, SIDECAR_EXTENSIONS, matches, transfer
 
 GIF_PATH = Path(__file__).resolve().parent / 'dance.gif'
@@ -92,7 +93,8 @@ class CopyMoveApp:
         self.log = tk.Text(panel, height=7, wrap='word', state='disabled', background='#20252b', foreground='#eeeeee', relief='flat')
         self.log.pack(fill='both', expand=True, pady=(10, 0))
         self.load_gif()
-        self.poll_job = root.after(50, self.poll)
+        schedule_poll(self, "poll_job", 50, self.poll)
+        cancel_timers_on_destroy(root, self, "poll_job", "gif_job")
 
     def browse(self, variable):
         folder = filedialog.askdirectory(parent=self.root, initialdir=variable.get() or None)
@@ -168,7 +170,6 @@ class CopyMoveApp:
         self.status.configure(text='Cancelling after the current image and its companion files…')
 
     def poll(self):
-        self.poll_job = None
         for _ in range(100):
             try:
                 event = self.events.get_nowait()
@@ -198,7 +199,7 @@ class CopyMoveApp:
                 if self.closing:
                     self.destroy_window()
                     return
-        self.poll_job = self.root.after(50, self.poll)
+        schedule_poll(self, "poll_job", 50, self.poll)
 
     def load_gif(self):
         if not GIF_PATH.exists():
@@ -239,9 +240,6 @@ class CopyMoveApp:
 
     def destroy_window(self):
         self.stop_gif()
-        if self.poll_job is not None:
-            self.root.after_cancel(self.poll_job)
-            self.poll_job = None
         self.root.destroy()
 
 

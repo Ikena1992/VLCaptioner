@@ -201,8 +201,9 @@ def compile_layout(text, width, height, *, preview_size=None):
 
 
 def write_sidecar(destination, text, *, overwrite=False):
-    """Publish complete JSON atomically; replace existing files only on request."""
+    """Return whether this call published the complete JSON file."""
     try:
         atomic_write_text(destination, text + "\n", overwrite=overwrite, fsync=True, prefix=".layout-")
     except FileExistsError:
-        pass
+        return False
+    return True

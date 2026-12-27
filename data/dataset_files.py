@@ -21,6 +21,14 @@ def is_image(path):
     return Path(path).suffix.lower() in IMAGE_EXTENSIONS
 
 
+def iter_images(folder, extensions=IMAGE_EXTENSIONS):
+    """Stream images without statting sidecars or descending into queued batches."""
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if os.path.splitext(entry.name)[1].lower() in extensions and entry.is_file():
+                yield Path(entry.path)
+
+
 def normalize_header(name: str) -> str:
     """Normalize CSV header names for case-insensitive lookup."""
     return " ".join(str(name).strip().lower().replace("_", " ").split())

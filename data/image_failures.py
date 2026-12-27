@@ -1,5 +1,6 @@
 """Share per-image failures between subprocesses in one pipeline run."""
-from file_io import atomic_write_json
+from file_io import atomic_write_json, file_signature
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -26,8 +27,20 @@ def image_key(image):
     return str(Path(image).resolve().with_suffix("")).casefold()
 
 
+@lru_cache(maxsize=1)
+def _failure_keys(path, signature):
+    # Stages publish updates via atomic replacement. Keep only the keys from
+    # the current revision, never the mutable records used by writers.
+    return frozenset(failures(path))
+
+
 def is_skipped(image):
-    return image_key(image) in failures()
+    report = os.environ.get(ENV_KEY)
+    if not report:
+        return False
+    path = Path(report)
+    keys = _failure_keys(path, file_signature(path))
+    return bool(keys) and image_key(image) in keys
 
 
 def skip_image(image, error):

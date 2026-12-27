@@ -46,7 +46,7 @@ def run_pipeline(args):
     """Run stages while main holds both dataset-operation locks."""
     images = pipeline_images()
     images.mkdir(parents=True, exist_ok=True)
-    os.environ[ENV_KEY] = reset_failures()
+    failure_file = reset_failures()
     options = dict(overwrite_danbooru_txt=args.overwrite_danbooru_txt,
                    overwrite_caption_cache=args.overwrite_caption_cache,
                    skip_wd14_high_confidence=args.skip_wd14,
@@ -62,23 +62,13 @@ def run_pipeline(args):
         print(f"\n=== {stage.label} ===", flush=True)
         print(stage_description(stage, **options), flush=True)
         result = subprocess.run(
-            stage_command(
-                stage,
-                sys.executable,
-                args.overwrite_danbooru_txt,
-                args.overwrite_caption_cache,
-                args.skip_wd14,
-                args.add_year_tag,
-                args.add_copyright_tags,
-                args.overwrite_caption_files,
-                args.refiner_thinking, args.refiner_json, use_torii=options["use_torii"],
-            ),
+            stage_command(stage, sys.executable, **options),
             cwd=ROOT,
-            env={**os.environ, "VLCAPTIONER_TXT_METADATA": "1"},
+            env={**os.environ, ENV_KEY: failure_file, "VLCAPTIONER_TXT_METADATA": "1"},
         )
         if result.returncode:
             return result.returncode
-    print(f"\nRun finished. Skipped images: {len(failures())}. Originals are kept for retry.")
+    print(f"\nRun finished. Skipped images: {len(failures(failure_file))}. Originals are kept for retry.")
     return 0
 
 

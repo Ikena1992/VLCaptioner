@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tkinter import filedialog, messagebox
 import ttkbootstrap as ttk
-from ui_widgets import disable_scroll_changes
+from ui_widgets import cancel_timers_on_destroy, disable_scroll_changes, schedule_poll
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT
@@ -315,7 +315,9 @@ class DatasetManager(ttk.Frame):
         self.restore_settings()
         for var in (self.search, self.category, self.scope, self.minimum, self.maximum):
             var.trace_add('write', self.schedule_filter)
-        self.poll_timer = self.after(100, self.poll)
+        schedule_poll(self, "poll_timer", 100, self.poll, widget=self)
+        cancel_timers_on_destroy(self, self, "filter_timer", "poll_timer", "render_timer",
+                                 "preview_timer", "files_render_timer")
 
     def apply_theme(self):
         colors = ttk.Style().colors
@@ -330,9 +332,6 @@ class DatasetManager(ttk.Frame):
         self.save_settings(notify=False)
         self.closing = True
         self.cancel_requested.set()
-        for timer in (self.filter_timer, self.poll_timer, self.render_timer, self.preview_timer, self.files_render_timer):
-            if timer:
-                self.after_cancel(timer)
         self.root.destroy()
 
     def show_folders(self, selected):
@@ -509,7 +508,7 @@ class DatasetManager(ttk.Frame):
         except queue.Empty:
             pass
         if not self.closing:
-            self.poll_timer = self.after(100, self.poll)
+            schedule_poll(self, "poll_timer", 100, self.poll, widget=self)
 
     def schedule_filter(self, *args):
         if self.filter_timer:

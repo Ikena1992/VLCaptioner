@@ -4,6 +4,8 @@ import os
 
 PROJECT_DIR = Path(__file__).parent.parent.resolve()
 CONFIG_FILE = PROJECT_DIR / "config.txt"
+_BOOL_VALUES = {"true": True, "1": True, "yes": True,
+                "false": False, "0": False, "no": False}
 
 
 def pipeline_images():
@@ -22,7 +24,8 @@ def read_settings(path):
         if not line or line.startswith("#"):
             continue
         if "=" not in line:
-            raise ValueError(f"Invalid line {line_number} in {path}: {raw_line}")
+            # Setup errors reach the UI and logs. A bad line can contain an API key.
+            raise ValueError(f"Invalid line {line_number} in {path}: expected KEY=VALUE")
         key, value = line.split("=", 1)
         settings[key.strip().upper()] = value.strip()
     return settings
@@ -48,15 +51,19 @@ def load_positive_int(setting_name, default=None):
 
 def load_bool(setting_name, default="false"):
     value, config = load_setting(setting_name, default)
-    if value.lower() not in {"true", "false", "1", "0", "yes", "no"}:
-        raise ValueError(f"{setting_name} must be true or false")
-    return value.lower() in {"true", "1", "yes"}, config
+    try:
+        return _BOOL_VALUES[value.lower()], config
+    except KeyError:
+        raise ValueError(f"{setting_name} must be true or false") from None
 
 
 def refiner_defaults():
-    """Keep the setup UI usable before config exists or while it is invalid."""
+    """Keep valid UI defaults even when another option is malformed."""
     try:
-        return {"refiner_thinking": load_bool("REFINER_THINKING")[0],
-                "refiner_json": load_bool("REFINER_JSON")[0]}
+        settings = read_settings(CONFIG_FILE)
     except (OSError, ValueError):
-        return {"refiner_thinking": False, "refiner_json": False}
+        settings = {}
+    return {
+        key.lower(): _BOOL_VALUES.get(settings.get(key, "").lower(), False)
+        for key in ("REFINER_THINKING", "REFINER_JSON")
+    }

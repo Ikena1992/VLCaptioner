@@ -1,5 +1,5 @@
-from file_io import atomic_write_text
-from dataset_files import IMAGE_EXTENSIONS, TXT_METADATA, read_csv_metadata
+from file_io import atomic_write_text, file_signature
+from dataset_files import iter_images, TXT_METADATA, read_csv_metadata
 from runtime_config import pipeline_images
 from source_tag_file import MARKER, read_source_tags, has_source_tags, split_source_record, format_source_tags
 import argparse
@@ -350,43 +350,35 @@ def predict_tags(
     ]
 
 
-def find_images_without_txt(image_folder: Path) -> list[Path]:
-    image_paths = []
-
-    for path in image_folder.iterdir():
-        if not path.is_file():
-            continue
+def partition_images(image_folder: Path) -> tuple[list[Path], list[Path]]:
+    """Classify each source once, so an image cannot enter both tagging passes."""
+    untagged, tagged = [], []
+    for path in iter_images(image_folder):
         if is_skipped(path):
             continue
-
-        if path.suffix.lower() not in IMAGE_EXTENSIONS:
-            continue
-
-        txt_path = path.with_suffix(".txt")
-
         try:
-            if has_source_tags(txt_path):
-                continue
+            target = tagged if has_source_tags(path.with_suffix(".txt")) else untagged
         except (OSError, UnicodeError) as error:
             skip_image(path, error)
             continue
+        target.append(path)
+    return sorted(untagged), sorted(tagged)
 
-        image_paths.append(path)
 
-    return sorted(image_paths)
+def find_images_without_txt(image_folder: Path) -> list[Path]:
+    return partition_images(image_folder)[0]
 
 
 def find_images_with_txt(image_folder: Path) -> list[Path]:
-    result = []
-    for path in image_folder.iterdir():
-        if not path.is_file() or is_skipped(path) or path.suffix.lower() not in IMAGE_EXTENSIONS:
-            continue
-        try:
-            if has_source_tags(path.with_suffix(".txt")):
-                result.append(path)
-        except (OSError, UnicodeError) as error:
-            skip_image(path, error)
-    return sorted(result)
+    return partition_images(image_folder)[1]
+
+
+def predict_current_image(image_path, model_data, **options):
+    signature = file_signature(image_path)
+    tags = predict_tags(image_path, model_data, **options)
+    if file_signature(image_path) != signature:
+        raise RuntimeError("Image changed during tagging. Retry with the updated image.")
+    return tags
 
 
 def split_tags(content: str) -> list[str]:
@@ -434,8 +426,7 @@ def main():
     if not image_folder.exists():
         raise FileNotFoundError(f"Image folder not found: {image_folder}")
 
-    untagged_image_paths = find_images_without_txt(image_folder)
-    tagged_image_paths = find_images_with_txt(image_folder)
+    untagged_image_paths, tagged_image_paths = partition_images(image_folder)
     sidecars = {}
     conflicts = set()
     for image_path in [*untagged_image_paths, *tagged_image_paths]:
@@ -486,7 +477,7 @@ def main():
     failed_count = 0
     for image_path in tqdm(untagged_image_paths, desc="Tagging new images", unit="image"):
         try:
-            tags = predict_tags(image_path, model_data)
+            tags = predict_current_image(image_path, model_data)
             if not tags:
                 raise ValueError("No tags passed the thresholds; no TXT file was created")
 
@@ -511,7 +502,7 @@ def main():
     existing_txt_images = [] if args.skip_high_confidence_missing_tags else tagged_image_paths
     for image_path in tqdm(existing_txt_images, desc="Checking existing tags", unit="image"):
         try:
-            tags = predict_tags(
+            tags = predict_current_image(
                 image_path,
                 model_data,
                 threshold=HIGH_CONFIDENCE_THRESHOLD,
