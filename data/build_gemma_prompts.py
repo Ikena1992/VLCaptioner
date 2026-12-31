@@ -541,6 +541,13 @@ def build_caption_prompts(
         "colors in blurred backgrounds without naming an unrecognizable place. "
     )
     final_check = build_detail_check(raw_tags_set, multiple)
+    if "realistic" in raw_tags_set:
+        final_check += (
+            "Explicitly describe the visual style as realistic in the opening "
+            "sentence. Use the phrase 'in a realistic style' naturally. "
+            "This describes the rendering, not whether the subject is real. "
+            "Do not infer a photograph or a specific medium from this tag. "
+        )
     if "holding gun" in raw_tags_set:
         final_check += (
             "Locate the gripping hand relative to the trigger guard. Use "
@@ -843,6 +850,8 @@ def source_visual_cues(image_path: Path, tags: list[str]) -> list[str]:
     hints = {normalize_tag(tag) for tag in visible.split(",")}
     present = {normalize_tag(tag) for tag in tags}
     cues = []
+    if "realistic" in hints:
+        cues.append("realistic")
     if "solo" in present and "closed mouth" in hints and (present | hints).isdisjoint(
         {"open mouth", "parted lips", "tongue out", "teeth", "grin", "upper teeth only"}
     ):

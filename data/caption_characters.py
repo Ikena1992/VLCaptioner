@@ -22,6 +22,7 @@ CHARACTER_EXCLUSIONS = {
     "female endministrator (arknights)": "endministrator (arknights)",
     "male endministrator (arknights)": "endministrator (arknights)",
     "ardelia (arknights)": "eyjafjalla (arknights)",
+    "ashley (cinderella) (silver palace)": "ashley (silver palace)",
 }
 
 

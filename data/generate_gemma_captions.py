@@ -84,7 +84,7 @@ _ABSENCE_COMMENT = re.compile(
     rf'(?P<sentence>(?:^|(?<=[.!?]) )(?:there (?:is|are) )?no {_ABSENT_LIST}'
     rf'(?:(?: is| are)? (?:visible|present|shown|depicted|seen))?'
     rf'(?: (?:in the (?:background|image|scene|frame)|anywhere))?\.(?= |$))|'
-    rf'(?P<clause>,? (?:with no|without(?: any)?) {_ABSENT_LIST}'
+    rf'(?P<clause>,? (?:with no|without(?: any)?) (?:{_ABSENT_LIST}|other visible details?)'
     rf'(?: (?:visible|present|shown))?(?=\.(?: |$)|$))',
     re.IGNORECASE,
 )
