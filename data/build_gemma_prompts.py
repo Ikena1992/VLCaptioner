@@ -83,6 +83,62 @@ def normalize_tag(tag: str) -> str:
     return tag
 
 
+STYLE_PHRASES = {
+    "realistic": "in a realistic style",
+    "flat color": "flat color",
+    "monochrome": "monochrome",
+    "greyscale": "grayscale",
+    "pixel art": "pixel art",
+    "lineart": "line art",
+    "sketch": "sketch",
+    "spot color": "selective color",
+    "chibi": "chibi style",
+    "3d": "3D rendering",
+    "photorealistic": "photorealistic style",
+    "anime coloring": "anime-style coloring",
+    "retro artstyle": "retro art style",
+    "watercolor (medium)": "watercolor",
+    "oil painting (medium)": "oil painting",
+    "traditional media": "traditional media",
+    "limited palette": "limited color palette",
+    "sepia": "sepia tones",
+}
+
+
+def style_key(tag: str) -> str:
+    return "greyscale" if tag == "grayscale" else tag.replace(r"\(", "(").replace(r"\)", ")")
+
+
+def build_style_check(tags: set[str]) -> str:
+    styles = {style_key(tag) for tag in tags}
+    phrases = []
+    if "spot color" in styles and styles.intersection({"monochrome", "greyscale"}):
+        base = "grayscale" if "greyscale" in styles else "monochrome"
+        phrases.append(f"predominantly {base} with selective color")
+        styles.difference_update({"spot color", "monochrome", "greyscale"})
+    elif "greyscale" in styles:
+        styles.discard("monochrome")
+    if "photorealistic" in styles:
+        styles.discard("realistic")
+    if "3d" in styles and styles.intersection({"realistic", "photorealistic"}):
+        rendering = "photorealistic" if "photorealistic" in styles else "realistic"
+        phrases.append(f"{rendering} 3D rendering")
+        styles.difference_update({"3d", rendering})
+    if {"lineart", "sketch"} <= styles:
+        phrases.append("sketch-like line art")
+        styles.difference_update({"lineart", "sketch"})
+    phrases.extend(value for tag, value in STYLE_PHRASES.items() if tag in styles)
+    if not phrases:
+        return ""
+    rule = "Explicitly describe the visual style in the opening sentence. Use "
+    rule += ", ".join(f"'{phrase}'" for phrase in phrases) + " naturally. "
+    if tags.intersection({"realistic", "photorealistic"}):
+        rule += "Do not infer a photograph or a specific medium from realism alone. "
+    if tags.intersection({"monochrome", "greyscale", "grayscale", "spot color", "sepia"}):
+        rule += "Describe only visible tones and accents without guessing original colors. "
+    return rule
+
+
 def _load_sqlite_explanations(
     database_path: Path,
     table: str,
@@ -541,13 +597,7 @@ def build_caption_prompts(
         "colors in blurred backgrounds without naming an unrecognizable place. "
     )
     final_check = build_detail_check(raw_tags_set, multiple)
-    if "realistic" in raw_tags_set:
-        final_check += (
-            "Explicitly describe the visual style as realistic in the opening "
-            "sentence. Use the phrase 'in a realistic style' naturally. "
-            "This describes the rendering, not whether the subject is real. "
-            "Do not infer a photograph or a specific medium from this tag. "
-        )
+    final_check += build_style_check(raw_tags_set)
     if "holding gun" in raw_tags_set:
         final_check += (
             "Locate the gripping hand relative to the trigger guard. Use "
@@ -847,11 +897,9 @@ def source_visual_cues(image_path: Path, tags: list[str]) -> list[str]:
     if not source.is_file():
         return []
     visible = read_source_tags(source.read_text(encoding="utf-8-sig"))
-    hints = {normalize_tag(tag) for tag in visible.split(",")}
-    present = {normalize_tag(tag) for tag in tags}
-    cues = []
-    if "realistic" in hints:
-        cues.append("realistic")
+    hints = {style_key(normalize_tag(tag)) for tag in visible.split(",")}
+    present = {style_key(normalize_tag(tag)) for tag in tags}
+    cues = list(STYLE_PHRASES)
     if "solo" in present and "closed mouth" in hints and (present | hints).isdisjoint(
         {"open mouth", "parted lips", "tongue out", "teeth", "grin", "upper teeth only"}
     ):
